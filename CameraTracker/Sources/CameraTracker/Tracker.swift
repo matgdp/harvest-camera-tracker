@@ -105,7 +105,7 @@ final class AutoTracker: ObservableObject {
         var lastSeen = Date()
         var started = Date()
         var readyAfter = Date.distantPast
-        var proposedMove: TrackingMotion?
+        var motion = TrackingMotion()
         var zoomWrongSince: Date?
         var zoomReadyAfter = Date.distantPast
 
@@ -183,6 +183,7 @@ final class AutoTracker: ObservableObject {
     private func frame(_ img: CGImage, _ id: UUID) {
         guard let session = sessions[id], session.phase != .lost, Date() >= session.readyAfter, !busy else { return }
         let token = session.token, readyAfter = session.readyAfter
+        let motionDeadline = DispatchTime.now() + TrackingMotion.observationLifetime
         busy = true
         vision.async { [weak self] in
             let people = Self.detect(img)
@@ -190,8 +191,9 @@ final class AutoTracker: ObservableObject {
                 guard let self else { return }
                 self.busy = false
                 guard let current = self.sessions[id], current.token == token,
-                      current.phase != .lost, current.readyAfter == readyAfter else { return }
-                self.update(id, people)
+                      current.phase != .lost, current.readyAfter == readyAfter,
+                      DispatchTime.now() < motionDeadline else { return }
+                self.update(id, people, motionDeadline: motionDeadline)
             }
         }
     }
@@ -268,7 +270,7 @@ final class AutoTracker: ObservableObject {
         return found
     }
 
-    private func update(_ id: UUID, _ people: [TrackedPerson]) {
+    private func update(_ id: UUID, _ people: [TrackedPerson], motionDeadline: DispatchTime) {
         guard var s = sessions[id] else { return }
         let now = Date()
 
@@ -316,10 +318,11 @@ final class AutoTracker: ObservableObject {
             s.phase = .following
             let o = s.eye ?? next.eye
             s.eye = CGPoint(x: o.x + (next.eye.x - o.x) * 0.5, y: o.y + (next.eye.y - o.y) * 0.4)
-            steer(&s, next, now: now)
+            if gone >= TrackingMotion.observationLifetime { s.motion = TrackingMotion() }
+            steer(&s, next, now: now, motionDeadline: motionDeadline)
         } else {
             ptz.cancelTrackingMotion(camera: id)
-            s.proposedMove = nil
+            s.motion = TrackingMotion()
             s.zoomWrongSince = nil
             s.phase = gone > 2 ? .lost : .searching
         }
@@ -347,21 +350,12 @@ final class AutoTracker: ObservableObject {
         if s.gallery.count < 6 { s.gallery.append(look) }
     }
 
-    private func steer(_ s: inout Session, _ person: TrackedPerson, now: Date) {
+    private func steer(_ s: inout Session, _ person: TrackedPerson, now: Date, motionDeadline: DispatchTime) {
         guard let eye = s.eye else { return }
-        let motion = TrackingMotion.correction(panError: eye.x - 0.5, tiltError: s.size.eyeLine - eye.y)
-        if motion != nil {
-            s.zoomWrongSince = nil
-        }
-        if let motion, motion == s.proposedMove {
-            s.proposedMove = nil
-            s.readyAfter = now.addingTimeInterval(1.1)
-            ptz.trackPulse(pan: motion.pan, tilt: motion.tilt, duration: 0.15, camera: s.camera)
-            return
-        }
-        s.proposedMove = motion
+        s.motion.correct(panError: eye.x - 0.5, tiltError: s.size.eyeLine - eye.y)
+        ptz.trackDrive(pan: s.motion.pan, tilt: s.motion.tilt, until: motionDeadline, camera: s.camera)
 
-        guard motion == nil, autoZoom, now >= s.zoomReadyAfter,
+        guard s.motion.isStopped, autoZoom, now >= s.zoomReadyAfter,
               let target = s.holdScale, let measured = person.scale, target > 0, measured > 0,
               abs(log(target / measured)) > 0.3 else {
             s.zoomWrongSince = nil

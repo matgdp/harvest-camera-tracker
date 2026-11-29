@@ -963,6 +963,7 @@ public final class PTZController: ObservableObject {
     private let queue = DispatchQueue(label: "cuevideo.ptz")
     private var links: [UUID: PTZLink] = [:]
     private var trackingStops: [UUID: DispatchWorkItem] = [:]
+    private var trackingDirections: [UUID: (pan: Double, tilt: Double)] = [:]
     private var lastDrive: (Int, Int)?
     /// Cameras being panned, tilted or zoomed by hand (or by Claude) right now. Main thread.
     private var moving: Set<UUID> = [], zooming: Set<UUID> = []
@@ -1039,7 +1040,28 @@ public final class PTZController: ObservableObject {
         if Thread.isMainThread { onManualMove?(id) } else { DispatchQueue.main.async { self.onManualMove?(id) } }
     }
 
-    /// Zoom for auto tracking, -1 to 1, without counting as a manual zoom.
+    /// Keep the current drive active only while the tracker supplies fresh observations.
+    public func trackDrive(pan: Double, tilt: Double, until deadline: DispatchTime, camera: UUID) {
+        queue.async {
+            guard let link = self.links[camera], DispatchTime.now() < deadline else { return }
+            let previous = self.trackingDirections[camera]
+            guard pan != 0 || tilt != 0 else {
+                if previous != nil { self.finishTrackingPulse(camera) }
+                return
+            }
+            // Auto zoom uses the same stop deadline and must finish before driving again.
+            guard previous != nil || self.trackingStops[camera] == nil else { return }
+
+            self.trackingStops[camera]?.cancel()
+            let stop = DispatchWorkItem { [weak self] in self?.finishTrackingPulse(camera) }
+            self.trackingStops[camera] = stop
+            self.trackingDirections[camera] = (pan, tilt)
+            if previous?.pan != pan || previous?.tilt != tilt { link.drive(pan: pan, tilt: tilt) }
+            self.queue.asyncAfter(deadline: deadline, execute: stop)
+        }
+    }
+
+    /// A short tracking correction that stops even if no further frame arrives.
     public func trackPulse(pan: Double = 0, tilt: Double = 0, zoom: Double = 0,
                            duration: TimeInterval, camera: UUID) {
         queue.async {
@@ -1064,8 +1086,9 @@ public final class PTZController: ObservableObject {
     private func finishTrackingPulse(_ camera: UUID) {
         guard let stop = trackingStops.removeValue(forKey: camera) else { return }
         stop.cancel()
+        let wasDriving = trackingDirections.removeValue(forKey: camera) != nil
         links[camera]?.drive(pan: 0, tilt: 0)
-        links[camera]?.zoom(0)
+        if !wasDriving { links[camera]?.zoom(0) }
     }
 
     private func with(_ id: UUID? = nil, _ f: @escaping (PTZLink) -> Void) {

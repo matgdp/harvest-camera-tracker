@@ -85,6 +85,25 @@ final class CameraStopTests: XCTestCase {
         ptz.stopAllManual()
     }
 
+    func testTrackingDriveRenewsWithoutStoppingAndExpiresWithoutFreshFrames() throws {
+        let endpoint = try FakeVISCACamera()
+        var camera = PTZCamera()
+        camera.host = "127.0.0.1"
+        camera.port = endpoint.port
+        camera.proto = .sonyUDP
+        let ptz = PTZController(load: false)
+        ptz.cameras = [camera]
+
+        ptz.trackDrive(pan: 0.28, tilt: 0, until: .now() + 0.5, camera: camera.id)
+        wait(0.2) { endpoint.moves.count == 1 }
+        XCTAssertEqual(endpoint.moves.map(\.isStop), [false])
+        ptz.trackDrive(pan: 0.28, tilt: 0, until: .now() + 0.9, camera: camera.id)
+        wait(0.55)
+        XCTAssertEqual(endpoint.moves.map(\.isStop), [false])
+        wait(1) { endpoint.moves.count >= 2 }
+        XCTAssertEqual(endpoint.moves.map(\.isStop), [false, true])
+    }
+
     // MARK: A Canon request fails while a stop is waiting
 
     /// Canon commands go one at a time. If one fails (here the camera turns down an exposure

@@ -96,13 +96,30 @@ final class AppearanceTests: XCTestCase {
 }
 
 final class TrackingMotionTests: XCTestCase {
-    func testSmallDeviationsHoldAndLargeDeviationsUseTheSameLowSpeed() {
-        XCTAssertNil(TrackingMotion.correction(panError: 0.10, tiltError: -0.08))
-        XCTAssertEqual(TrackingMotion.correction(panError: 0.15, tiltError: 0),
-                       TrackingMotion.correction(panError: 0.65, tiltError: 0))
-        let opposite = TrackingMotion.correction(panError: -0.22, tiltError: 0.2)
-        XCTAssertEqual(opposite?.pan, -0.28)
-        XCTAssertEqual(opposite?.tilt, 0.24)
+    func testTrackingStartsSlowlyAndHoldsThroughSmallChanges() {
+        var motion = TrackingMotion()
+        motion.correct(panError: 0.10, tiltError: -0.08)
+        XCTAssertTrue(motion.isStopped)
+
+        motion.correct(panError: 0.25, tiltError: 0)
+        let firstSpeed = motion.pan
+        XCTAssertGreaterThan(firstSpeed, 0)
+        motion.correct(panError: 0.25, tiltError: 0)
+        XCTAssertGreaterThan(motion.pan, firstSpeed)
+
+        motion.correct(panError: 0.10, tiltError: 0)
+        XCTAssertGreaterThan(motion.pan, 0)
+        motion.correct(panError: 0.05, tiltError: 0)
+        XCTAssertTrue(motion.isStopped)
+    }
+
+    func testDirectionChangeStopsBeforeReversing() {
+        var motion = TrackingMotion()
+        motion.correct(panError: 0.25, tiltError: 0)
+        motion.correct(panError: -0.25, tiltError: 0)
+        XCTAssertTrue(motion.isStopped)
+        motion.correct(panError: -0.25, tiltError: 0)
+        XCTAssertLessThan(motion.pan, 0)
     }
 
     func testUnconfirmedOrMismatchedSubjectDoesNotResumeAfterGap() {
