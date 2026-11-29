@@ -6,7 +6,7 @@ Automatic person tracking and PTZ camera control for Harvest Community Church li
 
 The current build requires an **Intel Mac running macOS 14 or later**. The download is an Intel-only, ad hoc signed test build.
 
-1. Sign in to GitHub and open the [Intel build](https://github.com/matgdp/harvest-camera-tracker/actions/runs/46287228710).
+1. Sign in to GitHub and open the [Intel build](https://github.com/matgdp/harvest-camera-tracker/actions/runs/46291433274).
 2. Under **Artifacts**, download **Camera-Tracker-Intel** and extract the ZIP. If it contains another ZIP, extract that too. The current app bundle is named `Camera Tracker.app`.
 
 ## Set up and track
@@ -23,6 +23,7 @@ The current build requires an **Intel Mac running macOS 14 or later**. The downl
 3. Wait for both VISCA and RTSP to connect. While the camera is off air, click
    someone in the preview or use **Start Tracking** to follow the person nearest
    the center. **Stop** or Escape stops tracking and continuous manual motion.
+   The tracker can use the shoulders and torso for framing when the face turns away.
    Auto zoom starts off. If the app loses the subject, it holds the camera and looks
    for a clear appearance match for up to 12 seconds. If it cannot find the person,
    click them again. While following, choose **Capture reference** to keep how
