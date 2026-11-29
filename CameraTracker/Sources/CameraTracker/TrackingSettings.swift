@@ -10,17 +10,18 @@ struct FramingRule: Codable, Hashable {
 struct TrackingMotion {
     static let observationLifetime: TimeInterval = 0.6
 
-    private var panStep = 0
-    private var tiltStep = 0
+    private var panAxis = Axis()
+    private var tiltAxis = Axis()
 
     // Convert speed steps to the normalized inputs expected by the VISCA controller.
-    var pan: Double { Self.normalized(panStep, maximum: 24) }
-    var tilt: Double { Self.normalized(tiltStep, maximum: 20) }
-    var isStopped: Bool { panStep == 0 && tiltStep == 0 }
+    var pan: Double { Self.normalized(panAxis.step, maximum: 24) }
+    var tilt: Double { Self.normalized(tiltAxis.step, maximum: 20) }
+    var isStopped: Bool { panAxis.step == 0 && tiltAxis.step == 0 }
 
-    mutating func correct(panError: Double, tiltError: Double, latestPanError: Double, latestTiltError: Double) {
-        panStep = Self.nextStep(panStep, error: panError, latest: latestPanError, start: 0.12, stop: 0.09, limit: 3)
-        tiltStep = Self.nextStep(tiltStep, error: tiltError, latest: latestTiltError, start: 0.09, stop: 0.07, limit: 2)
+    mutating func correct(panError: Double, tiltError: Double, latestPanError: Double, latestTiltError: Double,
+                          at time: TimeInterval) {
+        panAxis.correct(error: panError, latest: latestPanError, start: 0.17, stop: 0.11, limit: 3, at: time)
+        tiltAxis.correct(error: tiltError, latest: latestTiltError, start: 0.14, stop: 0.09, limit: 2, at: time)
     }
 
     static func canKeepSubject(gap: TimeInterval, confirmedAppearance: Bool, distance: Double?) -> Bool {
@@ -28,16 +29,41 @@ struct TrackingMotion {
         return confirmedAppearance || gap < 0.65
     }
 
-    private static func nextStep(_ previous: Int, error: Double, latest: Double,
-                                 start: Double, stop: Double, limit: Int) -> Int {
-        let direction = error < 0 ? -1 : 1
-        let threshold = previous == 0 ? start : stop
-        // Use the closer measurement when braking so the smoothed position cannot keep pushing past the target.
-        let magnitude = min(abs(error), latest * Double(direction))
-        guard magnitude >= threshold, previous * direction >= 0 else { return 0 }
+    private struct Axis {
+        var step = 0
+        private var outsideSince: TimeInterval?
+        private var outsideDirection = 0
+        private var settledAfter: TimeInterval = 0
 
-        let target = min(limit, 1 + Int(min(magnitude - threshold, 1) / 0.09))
-        return direction * min(abs(previous) + 1, target)
+        mutating func correct(error: Double, latest: Double, start: Double, stop: Double, limit: Int,
+                              at time: TimeInterval) {
+            let direction = error < 0 ? -1 : 1
+            // Brake on the closer measurement even while the smoothed position catches up.
+            let magnitude = min(abs(error), latest * Double(direction))
+
+            if step != 0 {
+                guard magnitude >= stop, step * direction > 0 else {
+                    step = 0
+                    settledAfter = time + 0.5
+                    return
+                }
+            } else {
+                guard time >= settledAfter, magnitude >= start else {
+                    outsideSince = nil
+                    return
+                }
+                if outsideSince == nil || direction != outsideDirection {
+                    outsideSince = time
+                    outsideDirection = direction
+                    return
+                }
+                guard let outsideSince, time - outsideSince >= 0.3 else { return }
+                self.outsideSince = nil
+            }
+
+            let target = min(limit, 1 + Int(min(magnitude - stop, 1) / 0.09))
+            step = direction * min(abs(step) + 1, target)
+        }
     }
 
     private static func normalized(_ step: Int, maximum: Double) -> Double {

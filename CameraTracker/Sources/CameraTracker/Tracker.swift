@@ -65,6 +65,8 @@ struct TrackedPerson {
     var box: CGRect
     /// Between the eyes (or the nose, or the ears).
     var eye: CGPoint
+    var shoulderCenterX: CGFloat? = nil
+    var steeringPoint: CGPoint { CGPoint(x: shoulderCenterX ?? eye.x, y: eye.y) }
     /// Eyes to shoulders, as a share of frame height. Nil when the body landmarks aren't clear.
     var scale: Double?
     var hipsInShot = false
@@ -103,7 +105,7 @@ final class AutoTracker: ObservableObject {
         /// What the person asked for; nil means work it out from the shot when tracking starts.
         var asked: ShotSize?
         var pick: CGPoint?
-        var eye: CGPoint?
+        var framingPoint: CGPoint?
         var lastSeen = Date()
         var started = Date()
         var readyAfter = Date.distantPast
@@ -256,6 +258,7 @@ final class AutoTracker: ObservableObject {
             let top = eye.y - CGFloat(scale ?? 0.05) * 0.6
             var p = TrackedPerson(box: CGRect(x: minX, y: top, width: max(0.02, maxX - minX), height: max(0.02, maxY - top)),
                                   eye: eye, scale: scale)
+            if let ls, let rs { p.shoulderCenterX = (ls.x + rs.x) / 2 }
             p.hipsInShot = at(.root) != nil || at(.leftHip) != nil || at(.rightHip) != nil
             p.anklesInShot = at(.leftAnkle) != nil || at(.rightAnkle) != nil
             // Facing: the nose sits off the line between the shoulders on the side they face.
@@ -294,7 +297,7 @@ final class AutoTracker: ObservableObject {
             let pick = eligible.min { dist($0.box.center, p) < dist($1.box.center, p) }
             if let pick {
                 s.target = pick
-                s.eye = pick.eye
+                s.framingPoint = pick.steeringPoint
                 // Frame as asked; otherwise keep the shot the volunteer set up: its size class for
                 // headroom and lead room, and its exact size to hold (no zoom at the start).
                 s.size = s.asked ?? pick.size ?? .waist
@@ -331,7 +334,7 @@ final class AutoTracker: ObservableObject {
             if s.phase != .searching { ptz.cancelTrackingMotion(camera: id) }
             if let i = s.recovery.observe(candidates, centers: people.map { $0.box.center }, reach: reach, model: model) {
                 s.target = people[i]
-                s.eye = people[i].eye
+                s.framingPoint = people[i].steeringPoint
                 s.lastSeen = now
                 s.phase = .following
             } else {
@@ -352,8 +355,10 @@ final class AutoTracker: ObservableObject {
             s.target = next
             s.lastSeen = now
             s.phase = .following
-            let o = s.eye ?? next.eye
-            s.eye = CGPoint(x: o.x + (next.eye.x - o.x) * 0.65, y: o.y + (next.eye.y - o.y) * 0.60)
+            let point = next.steeringPoint
+            let previous = s.framingPoint ?? point
+            s.framingPoint = CGPoint(x: previous.x + (point.x - previous.x) * 0.65,
+                                     y: previous.y + (point.y - previous.y) * 0.60)
             if gone >= TrackingMotion.observationLifetime { s.motion = TrackingMotion() }
             steer(&s, next, now: now, motionDeadline: motionDeadline)
         } else {
@@ -388,9 +393,11 @@ final class AutoTracker: ObservableObject {
     }
 
     private func steer(_ s: inout Session, _ person: TrackedPerson, now: Date, motionDeadline: DispatchTime) {
-        guard let eye = s.eye else { return }
-        s.motion.correct(panError: eye.x - 0.5, tiltError: s.size.eyeLine - eye.y,
-                         latestPanError: person.eye.x - 0.5, latestTiltError: s.size.eyeLine - person.eye.y)
+        guard let point = s.framingPoint else { return }
+        let latest = person.steeringPoint
+        s.motion.correct(panError: point.x - 0.5, tiltError: s.size.eyeLine - point.y,
+                         latestPanError: latest.x - 0.5, latestTiltError: s.size.eyeLine - latest.y,
+                         at: ProcessInfo.processInfo.systemUptime)
         ptz.trackDrive(pan: s.motion.pan, tilt: s.motion.tilt, until: motionDeadline, camera: s.camera)
 
         guard s.motion.isStopped, autoZoom, now >= s.zoomReadyAfter,

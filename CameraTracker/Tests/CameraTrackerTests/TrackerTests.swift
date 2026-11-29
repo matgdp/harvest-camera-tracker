@@ -116,42 +116,44 @@ final class AppearanceTests: XCTestCase {
 }
 
 final class TrackingMotionTests: XCTestCase {
-    func testTrackingStartsSlowlyAndHoldsThroughSmallChanges() {
+    private func correct(_ motion: inout TrackingMotion, pan: Double, tilt: Double = 0, at time: TimeInterval) {
+        motion.correct(panError: pan, tiltError: tilt, latestPanError: pan, latestTiltError: tilt, at: time)
+    }
+
+    func testSmallMovementsAndBriefExcursionsHoldTheShot() {
         var motion = TrackingMotion()
-        motion.correct(panError: 0.10, tiltError: -0.08, latestPanError: 0.10, latestTiltError: -0.08)
-        XCTAssertTrue(motion.isStopped)
-
-        motion.correct(panError: 0.25, tiltError: 0, latestPanError: 0.25, latestTiltError: 0)
-        let firstSpeed = motion.pan
-        XCTAssertGreaterThan(firstSpeed, 0)
-        motion.correct(panError: 0.25, tiltError: 0, latestPanError: 0.25, latestTiltError: 0)
-        XCTAssertGreaterThan(motion.pan, firstSpeed)
-
-        motion.correct(panError: 0.10, tiltError: 0, latestPanError: 0.10, latestTiltError: 0)
-        XCTAssertGreaterThan(motion.pan, 0)
-        motion.correct(panError: 0.05, tiltError: 0, latestPanError: 0.05, latestTiltError: 0)
+        correct(&motion, pan: 0.14, tilt: -0.11, at: 0)
+        correct(&motion, pan: 0.22, tilt: -0.16, at: 0.1)
+        correct(&motion, pan: 0.15, tilt: -0.11, at: 0.3)
+        correct(&motion, pan: 0.22, tilt: -0.16, at: 0.5)
         XCTAssertTrue(motion.isStopped)
     }
 
-    func testDirectionChangeStopsBeforeReversing() {
+    func testSustainedMovementRampsAndBrakesOnTheLatestFrame() {
         var motion = TrackingMotion()
-        motion.correct(panError: 0.25, tiltError: 0, latestPanError: 0.25, latestTiltError: 0)
-        motion.correct(panError: -0.25, tiltError: 0, latestPanError: -0.25, latestTiltError: 0)
-        XCTAssertTrue(motion.isStopped)
-        motion.correct(panError: -0.25, tiltError: 0, latestPanError: -0.25, latestTiltError: 0)
-        XCTAssertLessThan(motion.pan, 0)
-    }
-
-    func testLatestFrameBrakesBeforeTheSmoothedPositionCatchesUp() {
-        var motion = TrackingMotion()
-        for _ in 0..<4 {
-            motion.correct(panError: 0.45, tiltError: 0.30, latestPanError: 0.45, latestTiltError: 0.30)
-        }
+        correct(&motion, pan: 0.45, tilt: 0.30, at: 0)
+        correct(&motion, pan: 0.45, tilt: 0.30, at: 0.4)
+        XCTAssertEqual(motion.pan, (1.0 / 24).squareRoot(), accuracy: 0.001)
+        correct(&motion, pan: 0.45, tilt: 0.30, at: 0.5)
+        correct(&motion, pan: 0.45, tilt: 0.30, at: 0.6)
         XCTAssertEqual(motion.pan, (3.0 / 24).squareRoot(), accuracy: 0.001)
         XCTAssertEqual(motion.tilt, (2.0 / 20).squareRoot(), accuracy: 0.001)
 
-        motion.correct(panError: 0.25, tiltError: 0.16, latestPanError: 0.08, latestTiltError: 0.06)
+        motion.correct(panError: 0.25, tiltError: 0.16, latestPanError: 0.08, latestTiltError: 0.06, at: 0.7)
         XCTAssertTrue(motion.isStopped)
+    }
+
+    func testDirectionChangeWaitsForTheCameraToSettleBeforeReversing() {
+        var motion = TrackingMotion()
+        correct(&motion, pan: 0.25, at: 0)
+        correct(&motion, pan: 0.25, at: 0.4)
+        XCTAssertGreaterThan(motion.pan, 0)
+        correct(&motion, pan: -0.25, at: 0.5)
+        correct(&motion, pan: -0.25, at: 0.9)
+        correct(&motion, pan: -0.25, at: 1.0)
+        XCTAssertTrue(motion.isStopped)
+        correct(&motion, pan: -0.25, at: 1.4)
+        XCTAssertLessThan(motion.pan, 0)
     }
 
     func testUnconfirmedOrMismatchedSubjectDoesNotResumeAfterGap() {
