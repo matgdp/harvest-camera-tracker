@@ -67,6 +67,13 @@ struct TrackedPerson {
     var eye: CGPoint
     var shoulderCenterX: CGFloat? = nil
     var steeringPoint: CGPoint { CGPoint(x: shoulderCenterX ?? eye.x, y: eye.y) }
+
+    static func framingEye(face: CGPoint?, shoulders: CGPoint?, hips: CGPoint?) -> CGPoint? {
+        if let face { return face }
+        guard let shoulders else { return nil }
+        let drop = hips.map { min(0.20, max(0.025, ($0.y - shoulders.y) / 2.7)) } ?? 0.05
+        return CGPoint(x: shoulders.x, y: max(0, shoulders.y - drop))
+    }
     /// Eyes to shoulders, as a share of frame height. Nil when the body landmarks aren't clear.
     var scale: Double?
     var hipsInShot = false
@@ -236,9 +243,13 @@ final class AutoTracker: ObservableObject {
             }
             let eyes = mid(at(.leftEye), at(.rightEye))
             let ears = mid(at(.leftEar), at(.rightEar))
-            guard let eye = eyes ?? at(.nose) ?? ears else { continue }
+            let face = eyes ?? at(.nose) ?? ears
             let ls = at(.leftShoulder), rs = at(.rightShoulder)
-            let shoulders = mid(ls, rs) ?? at(.neck)
+            let neck = at(.neck)
+            let shoulders = mid(ls, rs) ?? neck
+            let hip = mid(at(.leftHip), at(.rightHip)) ?? at(.root)
+            // When the face turns away, keep the pose and estimate headroom from the torso.
+            guard let eye = TrackedPerson.framingEye(face: face, shoulders: shoulders, hips: hip) else { continue }
             let all = pts.values.filter { $0.confidence >= 0.3 }.map { CGPoint(x: $0.location.x, y: 1 - $0.location.y) }
             guard let minX = all.map(\.x).min(), let maxX = all.map(\.x).max(), let maxY = all.map(\.y).max() else { continue }
             // Shot size in one unit (the eyes-to-shoulders drop), measured from the longest span in
@@ -247,18 +258,21 @@ final class AutoTracker: ObservableObject {
             // both measured on the stage cameras with Vision's own joints),
             // else eyes to shoulders. Taking the larger of the long spans keeps someone sitting
             // down (whose eyes-to-ankles is shorter) from looking far away.
-            let hip = mid(at(.leftHip), at(.rightHip)) ?? at(.root)
             let ankle = mid(at(.leftAnkle), at(.rightAnkle))
             var long: [Double] = []
             if let a = ankle, a.y - eye.y > 0.05 { long.append(Double(a.y - eye.y) / 7.8) }
             if let h = hip, h.y - eye.y > 0.03 { long.append(Double(h.y - eye.y) / 3.7) }
             let short = shoulders.map { Double($0.y - eye.y) }.flatMap { $0 > 0.01 ? $0 : nil }
-            let scale: Double? = long.max() ?? short
+            let scale: Double? = face == nil ? nil : (long.max() ?? short)
             // Top of the head is about half the eyes-to-shoulders drop above the eyes.
             let top = eye.y - CGFloat(scale ?? 0.05) * 0.6
             var p = TrackedPerson(box: CGRect(x: minX, y: top, width: max(0.02, maxX - minX), height: max(0.02, maxY - top)),
                                   eye: eye, scale: scale)
-            if let ls, let rs { p.shoulderCenterX = (ls.x + rs.x) / 2 }
+            if let ls, let rs {
+                p.shoulderCenterX = (ls.x + rs.x) / 2
+            } else if let neck {
+                p.shoulderCenterX = neck.x
+            }
             p.hipsInShot = at(.root) != nil || at(.leftHip) != nil || at(.rightHip) != nil
             p.anklesInShot = at(.leftAnkle) != nil || at(.rightAnkle) != nil
             // Facing: the nose sits off the line between the shoulders on the side they face.
@@ -278,7 +292,7 @@ final class AutoTracker: ObservableObject {
         for r in rects.results ?? [] where r.confidence > 0.3 {
             let b = r.boundingBox
             let box = CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
-            if found.contains(where: { $0.box.intersects(box) && box.contains($0.eye) }) { continue }
+            if found.contains(where: { $0.box.intersects(box) && box.contains($0.steeringPoint) }) { continue }
             found.append(TrackedPerson(box: box, eye: CGPoint(x: box.midX, y: box.minY + box.height * 0.12)))
         }
         // What each person looks like (the biggest few in the shot), to tell them apart.
@@ -347,9 +361,16 @@ final class AutoTracker: ObservableObject {
             return
         }
 
-        let choice = IdentityMatch.choose(candidates, reach: reach, gone: gone, model: model)
-        if gone < Self.recoveryWindow, case let .take(i, sure) = choice,
-           TrackingMotion.canKeepSubject(gap: gone, confirmedAppearance: sure, distance: candidates[i].appearance) {
+        var choice = IdentityMatch.choose(candidates, reach: reach, gone: gone, model: model)
+        if case let .take(i, sure) = choice,
+           !TrackingMotion.canKeepSubject(gap: gone, confirmedAppearance: sure, distance: candidates[i].appearance) {
+            choice = .wait
+        }
+        if choice == .wait, s.phase == .following, gone < TrackingMotion.observationLifetime,
+           let i = IdentityMatch.continuingBody(previous: last.box, boxes: people.map(\.box)) {
+            choice = .take(i, sure: false)
+        }
+        if gone < Self.recoveryWindow, case let .take(i, sure) = choice {
             let next = people[i]
             learn(&s, next, candidates, i, sure: sure, reach: reach, gone: gone, now: now)
             s.target = next

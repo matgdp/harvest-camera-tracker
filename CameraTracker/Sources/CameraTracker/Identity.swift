@@ -103,6 +103,20 @@ enum IdentityMatch {
         return .take(nearest, sure: false)
     }
 
+    /// Continue an unambiguous body track when an outfit looks different from a new angle.
+    static func continuingBody(previous: CGRect, boxes: [CGRect]) -> Int? {
+        let nearby = boxes.indices.filter {
+            previous.insetBy(dx: -0.04, dy: -0.04).intersects(boxes[$0])
+        }
+        guard nearby.count == 1, let index = nearby.first else { return nil }
+        let box = boxes[index]
+        let overlap = previous.intersection(box)
+        guard !overlap.isNull,
+              overlap.width * overlap.height >= max(previous.width * previous.height, box.width * box.height) * 0.45,
+              abs(box.midX - previous.midX) <= max(0.04, previous.width * 0.35) else { return nil }
+        return index
+    }
+
     /// Confirm the same clear appearance match at a nearby position in two consecutive frames.
     struct Recovery {
         private var previousCenter: CGPoint?

@@ -71,6 +71,23 @@ final class IdentityMatchTests: XCTestCase {
         XCTAssertEqual(recovery.observe(clear, centers: center, reach: 0.15, model: learned), 0)
     }
 
+    func testBodyContinuitySurvivesATurnButRejectsAnAmbiguousMatch() {
+        let previous = CGRect(x: 0.30, y: 0.25, width: 0.20, height: 0.42)
+        let turned = CGRect(x: 0.34, y: 0.26, width: 0.15, height: 0.40)
+        let distant = turned.offsetBy(dx: 0.32, dy: 0)
+        XCTAssertEqual(IdentityMatch.continuingBody(previous: previous, boxes: [distant, turned]), 1)
+        XCTAssertNil(IdentityMatch.continuingBody(previous: previous, boxes: [turned, previous]))
+        XCTAssertNil(IdentityMatch.continuingBody(previous: previous, boxes: [distant]))
+    }
+
+    func testTorsoSuppliesFramingWhenFaceIsHidden() throws {
+        let shoulder = CGPoint(x: 0.42, y: 0.35)
+        let hip = CGPoint(x: 0.44, y: 0.62)
+        let point = try XCTUnwrap(TrackedPerson.framingEye(face: nil, shoulders: shoulder, hips: hip))
+        XCTAssertEqual(point.x, 0.42, accuracy: 0.001)
+        XCTAssertEqual(point.y, 0.25, accuracy: 0.001)
+    }
+
     /// Following by name: the best fit, only if clearly better than the next person.
     func testFindingANamedPerson() {
         XCTAssertEqual(IdentityMatch.find([0.8, 0.3, 0.9]), 1)
