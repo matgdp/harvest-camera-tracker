@@ -89,6 +89,8 @@ final class AutoTracker: ObservableObject {
 
     enum Phase: String { case starting, following, searching, lost }
 
+    private static let recoveryWindow: TimeInterval = 12
+
     struct Session {
         let camera: UUID
         let token = UUID()
@@ -106,9 +108,11 @@ final class AutoTracker: ObservableObject {
         var started = Date()
         var readyAfter = Date.distantPast
         var motion = TrackingMotion()
+        var recovery = IdentityMatch.Recovery()
         var zoomWrongSince: Date?
         var zoomReadyAfter = Date.distantPast
 
+        var reference: Appearance?
         var gallery: [Appearance] = []
         var anchors = 1
         var galleryAt = Date.distantPast
@@ -166,6 +170,16 @@ final class AutoTracker: ObservableObject {
         // A size picked on purpose reframes now, without the usual wait.
         s.zoomWrongSince = .distantPast
         sessions[id] = s
+    }
+
+    /// Pin the appearance extracted from the latest confirmed frame for this tracking session.
+    func captureReference(_ id: UUID) -> Bool {
+        guard var session = sessions[id], session.phase == .following,
+              Date().timeIntervalSince(session.lastSeen) < TrackingMotion.observationLifetime,
+              let appearance = session.target?.appearance else { return false }
+        session.reference = appearance
+        sessions[id] = session
+        return true
     }
 
     func stop(_ id: UUID) {
@@ -304,12 +318,34 @@ final class AutoTracker: ObservableObject {
         let last = s.target!
         let gone = max(0, now.timeIntervalSince(max(s.lastSeen, s.readyAfter)))
         let reach = min(0.22, max(0.10, last.box.width * 0.65))
+        let model = IdentityMatch.Model(own: s.ownLook, others: s.otherLook)
+        var appearances = s.gallery
+        if let reference = s.reference { appearances.append(reference) }
         let candidates = people.map { p in
             IdentityMatch.Candidate(position: dist(p.box.center, last.box.center),
-                                    appearance: s.gallery.isEmpty ? nil : p.appearance?.distance(to: s.gallery))
+                                    appearance: p.appearance?.distance(to: appearances))
         }
-        let choice = IdentityMatch.choose(candidates, reach: reach, gone: gone, model: .init(own: s.ownLook, others: s.otherLook))
-        if case let .take(i, sure) = choice,
+        // After a gap, use appearance across the whole frame, with the camera stationary.
+        if gone < Self.recoveryWindow, !appearances.isEmpty,
+           s.phase == .searching || gone >= TrackingMotion.observationLifetime {
+            if s.phase != .searching { ptz.cancelTrackingMotion(camera: id) }
+            if let i = s.recovery.observe(candidates, centers: people.map { $0.box.center }, reach: reach, model: model) {
+                s.target = people[i]
+                s.eye = people[i].eye
+                s.lastSeen = now
+                s.phase = .following
+            } else {
+                s.phase = .searching
+            }
+            s.motion = TrackingMotion()
+            s.zoomWrongSince = nil
+            s.aloneSince = nil
+            sessions[id] = s
+            return
+        }
+
+        let choice = IdentityMatch.choose(candidates, reach: reach, gone: gone, model: model)
+        if gone < Self.recoveryWindow, case let .take(i, sure) = choice,
            TrackingMotion.canKeepSubject(gap: gone, confirmedAppearance: sure, distance: candidates[i].appearance) {
             let next = people[i]
             learn(&s, next, candidates, i, sure: sure, reach: reach, gone: gone, now: now)
@@ -317,14 +353,15 @@ final class AutoTracker: ObservableObject {
             s.lastSeen = now
             s.phase = .following
             let o = s.eye ?? next.eye
-            s.eye = CGPoint(x: o.x + (next.eye.x - o.x) * 0.5, y: o.y + (next.eye.y - o.y) * 0.4)
+            s.eye = CGPoint(x: o.x + (next.eye.x - o.x) * 0.65, y: o.y + (next.eye.y - o.y) * 0.60)
             if gone >= TrackingMotion.observationLifetime { s.motion = TrackingMotion() }
             steer(&s, next, now: now, motionDeadline: motionDeadline)
         } else {
             ptz.cancelTrackingMotion(camera: id)
             s.motion = TrackingMotion()
             s.zoomWrongSince = nil
-            s.phase = gone > 2 ? .lost : .searching
+            s.aloneSince = nil
+            s.phase = gone >= Self.recoveryWindow ? .lost : .searching
         }
         sessions[id] = s
     }
@@ -352,7 +389,8 @@ final class AutoTracker: ObservableObject {
 
     private func steer(_ s: inout Session, _ person: TrackedPerson, now: Date, motionDeadline: DispatchTime) {
         guard let eye = s.eye else { return }
-        s.motion.correct(panError: eye.x - 0.5, tiltError: s.size.eyeLine - eye.y)
+        s.motion.correct(panError: eye.x - 0.5, tiltError: s.size.eyeLine - eye.y,
+                         latestPanError: person.eye.x - 0.5, latestTiltError: s.size.eyeLine - person.eye.y)
         ptz.trackDrive(pan: s.motion.pan, tilt: s.motion.tilt, until: motionDeadline, camera: s.camera)
 
         guard s.motion.isStopped, autoZoom, now >= s.zoomReadyAfter,
@@ -378,7 +416,7 @@ final class AutoTracker: ObservableObject {
             stop(s.camera)
         }
         for (id, var session) in sessions where session.target != nil && session.phase != .lost
-            && now.timeIntervalSince(max(session.lastSeen, session.readyAfter)) > 2 {
+            && now.timeIntervalSince(max(session.lastSeen, session.readyAfter)) >= Self.recoveryWindow {
             ptz.cancelTrackingMotion(camera: id)
             session.phase = .lost
             sessions[id] = session

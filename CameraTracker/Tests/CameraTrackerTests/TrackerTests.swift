@@ -51,6 +51,26 @@ final class IdentityMatchTests: XCTestCase {
         XCTAssertEqual(IdentityMatch.Model(own: 0.2, others: 0.9).limit!, 0.55, accuracy: 0.001)
     }
 
+    func testRecoveryFindsTheSameAppearanceAwayFromTheLastPosition() {
+        var recovery = IdentityMatch.Recovery()
+        let people = [C(position: 0.04, appearance: 0.8), C(position: 0.55, appearance: 0.30)]
+        let centers = [CGPoint(x: 0.2, y: 0.25), CGPoint(x: 0.8, y: 0.25)]
+        XCTAssertNil(recovery.observe(people, centers: centers, reach: 0.15, model: .init()))
+        XCTAssertEqual(recovery.observe(people, centers: centers, reach: 0.15, model: .init()), 1)
+    }
+
+    func testAmbiguousRecoveryClearsThePreviousMatch() {
+        var recovery = IdentityMatch.Recovery()
+        let clear = [C(position: 0.55, appearance: 0.3)]
+        let center = [CGPoint(x: 0.8, y: 0.25)]
+        XCTAssertNil(recovery.observe(clear, centers: center, reach: 0.15, model: learned))
+        let ambiguous = clear + [C(position: 0.35, appearance: 0.32)]
+        XCTAssertNil(recovery.observe(ambiguous, centers: center + [CGPoint(x: 0.5, y: 0.25)],
+                                      reach: 0.15, model: learned))
+        XCTAssertNil(recovery.observe(clear, centers: center, reach: 0.15, model: learned))
+        XCTAssertEqual(recovery.observe(clear, centers: center, reach: 0.15, model: learned), 0)
+    }
+
     /// Following by name: the best fit, only if clearly better than the next person.
     func testFindingANamedPerson() {
         XCTAssertEqual(IdentityMatch.find([0.8, 0.3, 0.9]), 1)
@@ -98,28 +118,40 @@ final class AppearanceTests: XCTestCase {
 final class TrackingMotionTests: XCTestCase {
     func testTrackingStartsSlowlyAndHoldsThroughSmallChanges() {
         var motion = TrackingMotion()
-        motion.correct(panError: 0.10, tiltError: -0.08)
+        motion.correct(panError: 0.10, tiltError: -0.08, latestPanError: 0.10, latestTiltError: -0.08)
         XCTAssertTrue(motion.isStopped)
 
-        motion.correct(panError: 0.25, tiltError: 0)
+        motion.correct(panError: 0.25, tiltError: 0, latestPanError: 0.25, latestTiltError: 0)
         let firstSpeed = motion.pan
         XCTAssertGreaterThan(firstSpeed, 0)
-        motion.correct(panError: 0.25, tiltError: 0)
+        motion.correct(panError: 0.25, tiltError: 0, latestPanError: 0.25, latestTiltError: 0)
         XCTAssertGreaterThan(motion.pan, firstSpeed)
 
-        motion.correct(panError: 0.10, tiltError: 0)
+        motion.correct(panError: 0.10, tiltError: 0, latestPanError: 0.10, latestTiltError: 0)
         XCTAssertGreaterThan(motion.pan, 0)
-        motion.correct(panError: 0.05, tiltError: 0)
+        motion.correct(panError: 0.05, tiltError: 0, latestPanError: 0.05, latestTiltError: 0)
         XCTAssertTrue(motion.isStopped)
     }
 
     func testDirectionChangeStopsBeforeReversing() {
         var motion = TrackingMotion()
-        motion.correct(panError: 0.25, tiltError: 0)
-        motion.correct(panError: -0.25, tiltError: 0)
+        motion.correct(panError: 0.25, tiltError: 0, latestPanError: 0.25, latestTiltError: 0)
+        motion.correct(panError: -0.25, tiltError: 0, latestPanError: -0.25, latestTiltError: 0)
         XCTAssertTrue(motion.isStopped)
-        motion.correct(panError: -0.25, tiltError: 0)
+        motion.correct(panError: -0.25, tiltError: 0, latestPanError: -0.25, latestTiltError: 0)
         XCTAssertLessThan(motion.pan, 0)
+    }
+
+    func testLatestFrameBrakesBeforeTheSmoothedPositionCatchesUp() {
+        var motion = TrackingMotion()
+        for _ in 0..<4 {
+            motion.correct(panError: 0.45, tiltError: 0.30, latestPanError: 0.45, latestTiltError: 0.30)
+        }
+        XCTAssertEqual(motion.pan, (3.0 / 24).squareRoot(), accuracy: 0.001)
+        XCTAssertEqual(motion.tilt, (2.0 / 20).squareRoot(), accuracy: 0.001)
+
+        motion.correct(panError: 0.25, tiltError: 0.16, latestPanError: 0.08, latestTiltError: 0.06)
+        XCTAssertTrue(motion.isStopped)
     }
 
     func testUnconfirmedOrMismatchedSubjectDoesNotResumeAfterGap() {

@@ -164,6 +164,17 @@ struct TrackerView: View {
                 move("Right", "arrow.right", 0.35, 0)
                 zoom("Zoom out", "minus.magnifyingglass", -0.3)
                 zoom("Zoom in", "plus.magnifyingglass", 0.3)
+                Spacer()
+                Button(tracking?.reference == nil ? "Capture reference" : "Update reference") {
+                    guard let camera else { return }
+                    if !tracker.captureReference(camera.id) {
+                        message = "Wait for a clear view of the person."
+                    } else {
+                        message = nil
+                    }
+                }
+                .disabled(tracking?.phase != .following || tracking?.target?.appearance == nil)
+                .help("Keep the selected person’s current appearance for this tracking session")
             }
             .disabled(!answering)
             .id(camera?.id)
@@ -189,8 +200,8 @@ struct TrackerView: View {
     private var trackingStatus: String {
         switch tracking?.phase {
         case .starting: return "Looking for a person"
-        case .following: return "Tracking"
-        case .searching: return "Looking for the selected person"
+        case .following: return tracking?.reference == nil ? "Tracking" : "Tracking · Reference captured"
+        case .searching: return "Looking for the selected person. Camera is holding."
         case .lost: return "Subject lost. Click the person again."
         case nil: return "Tracking off"
         }

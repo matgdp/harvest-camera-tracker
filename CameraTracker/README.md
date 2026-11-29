@@ -23,7 +23,11 @@ The current build requires an **Intel Mac running macOS 14 or later**. The downl
 3. Wait for both VISCA and RTSP to connect. While the camera is off air, click
    someone in the preview or use **Start Tracking** to follow the person nearest
    the center. **Stop** or Escape stops tracking and continuous manual motion.
-   Auto zoom starts off. If the app loses the subject, click the person again.
+   Auto zoom starts off. If the app loses the subject, it holds the camera and looks
+   for a clear appearance match for up to 12 seconds. If it cannot find the person,
+   click them again. While following, choose **Capture reference** to keep how
+   the selected person looks in the current frame, or **Update reference** to
+   replace it. Appearance samples stay in memory for that tracking session.
    Hold a directional control for manual pan or tilt.
 
 ## Build from source
