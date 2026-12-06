@@ -111,6 +111,10 @@ final class AutoTracker: ObservableObject {
         var asked: ShotSize?
         var pick: CGPoint?
         var framingPoint: CGPoint?
+        var lastFrameAt: TimeInterval?
+        var positionFeedback = CameraMotionFeedback()
+        var positionReadPending = false
+        var usingPositionFeedback: Bool?
         var lastSeen = Date()
         var started = Date()
         var readyAfter = Date.distantPast
@@ -138,22 +142,39 @@ final class AutoTracker: ObservableObject {
     private var timer: Timer?
     private let vision = DispatchQueue(label: "camera-tracker.vision", qos: .userInitiated)
 
+    let diagnostics = TrackingDiagnostics()
     private let ptz: PTZController
+    private var previewDelay = 0.45
     var autoZoom = false
     var ptzEnabled = false {
         didSet {
-            guard oldValue, !ptzEnabled else { return }
+            guard oldValue != ptzEnabled, !sessions.isEmpty else { return }
+            diagnostics.record(ptzEnabled ? "Camera movement available." : "Camera movement paused.")
+            guard !ptzEnabled else { return }
             for id in Array(sessions.keys) {
                 ptz.cancelTrackingMotion(camera: id)
                 sessions[id]?.motion = TrackingMotion()
                 sessions[id]?.readyAfter = .distantPast
                 sessions[id]?.zoomWrongSince = nil
                 sessions[id]?.shotReframe = nil
+                sessions[id]?.positionFeedback = CameraMotionFeedback()
+                sessions[id]?.usingPositionFeedback = nil
             }
         }
     }
 
-    init(ptz: PTZController) { self.ptz = ptz; attach() }
+    init(ptz: PTZController) {
+        self.ptz = ptz
+        if let saved = UserDefaults.standard.object(forKey: "cameraTrackingPreviewDelay") as? Double {
+            previewDelay = min(1.5, max(0.1, saved))
+        }
+        attach()
+    }
+
+    func setPreviewDelay(_ delay: TimeInterval) {
+        previewDelay = min(1.5, max(0.1, delay))
+        diagnostics.record(String(format: "Preview delay estimate: %.2f s.", previewDelay))
+    }
 
     /// Hooks the tracker to the camera controls. Called once at launch.
     func attach() {
@@ -175,6 +196,7 @@ final class AutoTracker: ObservableObject {
         if let a = s.asked { s.size = a }
         sessions[camera.id] = s
         if let done { waiters[camera.id, default: []].append(done) }
+        diagnostics.record("Tracking started. Waiting for a subject.")
         feeds[camera.id] = frames.sink { [weak self] img in self?.frame(img, camera.id) }
         if timer == nil {
             timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
@@ -209,6 +231,7 @@ final class AutoTracker: ObservableObject {
     func stop(_ id: UUID) {
         guard sessions.removeValue(forKey: id) != nil else { return }
         feeds[id] = nil
+        diagnostics.record("Tracking ended.")
         ptz.cancelTrackingMotion(camera: id)
         finish(id, "Tracking was stopped.")
         if sessions.isEmpty { timer?.invalidate(); timer = nil }
@@ -221,6 +244,7 @@ final class AutoTracker: ObservableObject {
     private func frame(_ img: CGImage, _ id: UUID) {
         guard let session = sessions[id], Date() >= session.readyAfter, !busy else { return }
         let token = session.token, readyAfter = session.readyAfter
+        let frameAt = ProcessInfo.processInfo.systemUptime
         let motionDeadline = DispatchTime.now() + TrackingMotion.observationLifetime
         busy = true
         vision.async { [weak self] in
@@ -231,7 +255,7 @@ final class AutoTracker: ObservableObject {
                 guard let current = self.sessions[id], current.token == token,
                       current.readyAfter == readyAfter,
                       DispatchTime.now() < motionDeadline else { return }
-                self.update(id, people, motionDeadline: motionDeadline)
+                self.update(id, people, frameAt: frameAt, motionDeadline: motionDeadline)
             }
         }
     }
@@ -316,7 +340,7 @@ final class AutoTracker: ObservableObject {
         return found
     }
 
-    private func update(_ id: UUID, _ people: [TrackedPerson], motionDeadline: DispatchTime) {
+    private func update(_ id: UUID, _ people: [TrackedPerson], frameAt: TimeInterval, motionDeadline: DispatchTime) {
         guard var s = sessions[id] else { return }
         let now = Date()
 
@@ -327,6 +351,8 @@ final class AutoTracker: ObservableObject {
             if let pick {
                 s.target = pick
                 s.framingPoint = pick.steeringPoint
+                s.lastFrameAt = frameAt
+                diagnostics.record("Subject acquired.")
                 // Frame as asked; otherwise keep the shot the volunteer set up: its size class for
                 // headroom and lead room, and its exact size to hold (no zoom at the start).
                 s.size = s.asked ?? pick.size ?? .waist
@@ -353,16 +379,28 @@ final class AutoTracker: ObservableObject {
         let model = IdentityMatch.Model(own: s.ownLook, others: s.otherLook)
         var appearances = s.gallery
         if let reference = s.reference { appearances.append(reference) }
+        let lastImageTime = s.lastFrameAt.map { $0 - previewDelay }
+        let imageTime = frameAt - previewDelay
+        let projectedCenter = lastImageTime.flatMap {
+            s.positionFeedback.project(last.box.center, from: $0, to: imageTime)
+        } ?? last.box.center
+        let priorBox = last.box.offsetBy(dx: projectedCenter.x - last.box.midX,
+                                         dy: projectedCenter.y - last.box.midY)
         let candidates = people.map { p in
-            IdentityMatch.Candidate(position: dist(p.box.center, last.box.center),
+            IdentityMatch.Candidate(position: dist(p.box.center, projectedCenter),
                                     appearance: p.appearance?.distance(to: appearances))
         }
         // After a gap, use appearance across the whole frame, with the camera stationary.
         if s.phase == .searching || gone >= TrackingMotion.observationLifetime {
-            if s.phase != .searching { ptz.cancelTrackingMotion(camera: id) }
+            if s.phase != .searching {
+                ptz.cancelTrackingMotion(camera: id)
+                diagnostics.record("Tracking image gap. Holding the shot.")
+            }
             if let i = s.recovery.observe(candidates, centers: people.map { $0.box.center }, reach: reach, model: model) {
                 s.target = people[i]
                 s.framingPoint = people[i].steeringPoint
+                s.lastFrameAt = frameAt
+                diagnostics.record("Subject reacquired by appearance.")
                 s.lastSeen = now
                 s.phase = .following
             } else {
@@ -384,7 +422,7 @@ final class AutoTracker: ObservableObject {
             choice = .take(i, sure: true)
         }
         if choice == .wait, s.phase == .following, gone < TrackingMotion.observationLifetime,
-           let i = IdentityMatch.continuingBody(previous: last.box, boxes: people.map(\.box)) {
+           let i = IdentityMatch.continuingBody(previous: priorBox, boxes: people.map(\.box)) {
             choice = .take(i, sure: false)
         }
         if case let .take(i, sure) = choice {
@@ -394,11 +432,17 @@ final class AutoTracker: ObservableObject {
             s.lastSeen = now
             s.phase = .following
             let point = next.steeringPoint
-            let previous = s.framingPoint ?? point
+            let smoothed = s.framingPoint ?? point
+            let previous = lastImageTime.flatMap {
+                s.positionFeedback.project(smoothed, from: $0, to: imageTime)
+            } ?? smoothed
+            s.lastFrameAt = frameAt
             s.framingPoint = CGPoint(x: previous.x + (point.x - previous.x) * 0.65,
                                      y: previous.y + (point.y - previous.y) * 0.60)
-            steer(&s, next, now: now, motionDeadline: motionDeadline)
+            steer(&s, next, now: now, imageTime: imageTime, motionDeadline: motionDeadline)
         } else {
+            diagnostics.record(people.isEmpty ? "Subject not visible. Holding the shot."
+                                              : "Subject match uncertain. Holding the shot.")
             ptz.cancelTrackingMotion(camera: id)
             s.motion = TrackingMotion()
             s.zoomWrongSince = nil
@@ -429,9 +473,18 @@ final class AutoTracker: ObservableObject {
         if s.gallery.count < 6 { s.gallery.append(look) }
     }
 
-    private func steer(_ s: inout Session, _ person: TrackedPerson, now: Date, motionDeadline: DispatchTime) {
-        guard ptzEnabled, let point = s.framingPoint else { return }
-        let latest = person.steeringPoint
+    private func steer(_ s: inout Session, _ person: TrackedPerson, now: Date, imageTime: TimeInterval, motionDeadline: DispatchTime) {
+        guard ptzEnabled, let observed = s.framingPoint else { return }
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let corrected = s.positionFeedback.project(observed, from: imageTime, to: uptime)
+        if s.usingPositionFeedback != (corrected != nil) {
+            s.usingPositionFeedback = corrected != nil
+            diagnostics.record(corrected != nil ? "Position feedback aligned to preview."
+                                                       : "Position feedback unavailable. Using preview alone.")
+        }
+        let point = corrected ?? observed
+        let latest = s.positionFeedback.project(person.steeringPoint, from: imageTime, to: uptime)
+            ?? person.steeringPoint
         if var reframe = s.shotReframe {
             if now >= reframe.expires {
                 s.shotReframe = nil
@@ -445,15 +498,20 @@ final class AutoTracker: ObservableObject {
                     s.readyAfter = now.addingTimeInterval(1.0)
                     s.zoomReadyAfter = now.addingTimeInterval(2)
                     ptz.trackDrive(pan: 0, tilt: 0, until: motionDeadline, camera: s.camera)
+                    diagnostics.record(zoom > 0 ? "Shot framing: zooming in." : "Shot framing: zooming out.")
                     ptz.trackPulse(zoom: zoom, duration: 0.45, camera: s.camera)
                     return
                 }
                 if zoom == nil { s.shotReframe = nil }
             }
         }
+        let wasStopped = s.motion.isStopped
         s.motion.correct(panError: point.x - 0.5, tiltError: s.size.eyeLine - point.y,
                          latestPanError: latest.x - 0.5, latestTiltError: s.size.eyeLine - latest.y,
-                         at: ProcessInfo.processInfo.systemUptime)
+                         at: uptime)
+        if wasStopped != s.motion.isStopped {
+            diagnostics.record(s.motion.isStopped ? "Pan and tilt settled." : "Pan or tilt correction started.")
+        }
         ptz.trackDrive(pan: s.motion.pan, tilt: s.motion.tilt, until: motionDeadline, camera: s.camera)
 
         guard s.shotReframe == nil, s.motion.isStopped, autoZoom, now >= s.zoomReadyAfter,
@@ -475,17 +533,42 @@ final class AutoTracker: ObservableObject {
         let now = Date()
         let expired = sessions.values.filter { $0.target == nil && now.timeIntervalSince($0.started) > 4 }
         for s in expired {
+            diagnostics.record("No subject acquired before timeout.")
             finish(s.camera, "No person found. Tracking stopped.")
             stop(s.camera)
         }
         for (id, var session) in sessions where session.phase == .following
             && now.timeIntervalSince(max(session.lastSeen, session.readyAfter)) >= TrackingMotion.observationLifetime {
             ptz.cancelTrackingMotion(camera: id)
+            diagnostics.record("Video or detection paused. Holding the shot.")
             session.phase = .searching
             session.motion = TrackingMotion()
             session.zoomWrongSince = nil
             session.aloneSince = nil
             sessions[id] = session
+        }
+        if ptzEnabled {
+            for id in Array(sessions.keys) { pollPosition(id) }
+        }
+    }
+
+    private func pollPosition(_ id: UUID) {
+        guard var session = sessions[id], !session.positionReadPending else { return }
+        session.positionReadPending = true
+        sessions[id] = session
+        let token = session.token
+        let sent = ProcessInfo.processInfo.systemUptime
+        ptz.readTrackingPosition(camera: id) { [weak self] position in
+            guard let self, var current = self.sessions[id], current.token == token else { return }
+            current.positionReadPending = false
+            let received = ProcessInfo.processInfo.systemUptime
+            if self.ptzEnabled, let position, received - sent <= 0.5 {
+                current.positionFeedback.record(.init(time: (sent + received) / 2,
+                                                      pan: Double(position.pan) / 100,
+                                                      tilt: Double(position.tilt) / 100,
+                                                      horizontalFOV: Double(position.zoom) / 100))
+            }
+            self.sessions[id] = current
         }
     }
 

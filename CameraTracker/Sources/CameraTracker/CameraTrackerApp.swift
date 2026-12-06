@@ -5,6 +5,7 @@ import SwiftUI
 
 final class CameraSession {
     static let shared = CameraSession()
+    static let controlWindowTitle = "Camera Tracker"
     let ptz = PTZController(load: false)
     let feed = RTSPFeed()
     lazy var tracker = AutoTracker(ptz: ptz)
@@ -26,6 +27,7 @@ final class CameraSession {
             return nil
         }
         guard manualMovementEnabled, let window = event.window, window.isKeyWindow,
+              window.title == Self.controlWindowTitle,
               window.sheetParent == nil, window.attachedSheet == nil,
               !(window.firstResponder is NSTextView),
               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
@@ -95,15 +97,22 @@ struct CameraTrackerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
 
     var body: some Scene {
-        Window("Camera Tracker", id: "tracker") {
+        Window(CameraSession.controlWindowTitle, id: "tracker") {
             TrackerView(session: .shared)
                 .frame(minWidth: 680, minHeight: 550)
         }
         .defaultSize(width: 840, height: 660)
+
+        Window("Tracking Diagnostics", id: "tracking-diagnostics") {
+            let tracker = CameraSession.shared.tracker
+            TrackingDiagnosticsView(diagnostics: tracker.diagnostics, tracker: tracker)
+        }
+        .defaultSize(width: 660, height: 440)
     }
 }
 
 struct TrackerView: View {
+    @Environment(\.openWindow) private var openWindow
     let session: CameraSession
     @ObservedObject var ptz: PTZController
     @ObservedObject var feed: RTSPFeed
@@ -169,6 +178,13 @@ struct TrackerView: View {
                 Button("Reorder…") { reorderingCameras = true }.disabled(savedCameras.count < 2)
                 Button("Edit…") { editingCamera = selectedCamera }.disabled(selectedCamera == nil)
                 Button("Disconnect", action: disconnect).disabled(connectedProfileID == nil)
+                Button {
+                    openWindow(id: "tracking-diagnostics")
+                } label: {
+                    Label("Diagnostics", systemImage: "waveform.path")
+                        .labelStyle(.iconOnly)
+                }
+                .help("Open Tracking Diagnostics")
             }
             HStack(spacing: 20) {
                 Label(answering ? "VISCA TCP connected" : camera == nil ? "VISCA disconnected" : "Waiting for VISCA TCP",

@@ -196,3 +196,30 @@ final class TrackingMotionTests: XCTestCase {
         XCTAssertTrue(TrackingMotion.canKeepSubject(gap: 1, confirmedAppearance: true, distance: 0.25))
     }
 }
+
+final class CameraMotionFeedbackTests: XCTestCase {
+    func testMeasuredPanAndTiltMoveAStationarySubjectInTheOppositeImageDirections() throws {
+        var feedback = CameraMotionFeedback()
+        feedback.record(.init(time: 1, pan: 0, tilt: 0, horizontalFOV: 58))
+        feedback.record(.init(time: 1.25, pan: 8, tilt: 4, horizontalFOV: 58))
+        let projected = try XCTUnwrap(feedback.project(CGPoint(x: 0.5, y: 0.5), from: 1, to: 1.25))
+        XCTAssertLessThan(projected.x, 0.5)
+        XCTAssertGreaterThan(projected.y, 0.5)
+        let reversed = try XCTUnwrap(feedback.project(projected, from: 1.25, to: 1))
+        XCTAssertEqual(reversed.x, 0.5, accuracy: 0.001)
+        XCTAssertEqual(reversed.y, 0.5, accuracy: 0.001)
+    }
+
+    func testInterpolatesPoseAndRejectsStaleFeedback() throws {
+        var feedback = CameraMotionFeedback()
+        feedback.record(.init(time: 1, pan: 0, tilt: 0, horizontalFOV: 58))
+        feedback.record(.init(time: 1.4, pan: 8, tilt: 0, horizontalFOV: 58))
+        let point = CGPoint(x: 0.5, y: 0.5)
+        let halfway = try XCTUnwrap(feedback.project(point, from: 1, to: 1.2))
+        let full = try XCTUnwrap(feedback.project(point, from: 1, to: 1.4))
+        XCTAssertGreaterThan(halfway.x, full.x)
+        XCTAssertLessThan(halfway.x, point.x)
+        XCTAssertNil(feedback.project(point, from: 0.8, to: 1.4))
+        XCTAssertNil(feedback.project(point, from: 1, to: 2))
+    }
+}

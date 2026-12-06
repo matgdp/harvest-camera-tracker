@@ -34,6 +34,15 @@ The current build requires an **Intel Mac running macOS 14 or later**. The downl
    app keeps looking for a clear match. Click someone in the video to switch
    subjects. Appearance samples stay in memory for the tracking session.
 
+## Tracking diagnostics
+
+Open the waveform button beside the camera controls to see tracking events in a
+separate window. **Copy Log** copies the latest 200 events. The log stays in
+memory and contains no video or camera addresses. The preview delay defaults to
+0.45 seconds. Adjust the estimate if your camera feed runs noticeably behind
+that. The tracker uses the preview alone when camera position feedback is absent
+or stale.
+
 ## Build from source
 
 On macOS with Swift and the Xcode command-line tools, run `swift test` and

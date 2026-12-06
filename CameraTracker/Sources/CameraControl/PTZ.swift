@@ -1185,6 +1185,20 @@ public final class PTZController: ObservableObject {
     /// Re-read a camera's exposure, for when someone may have changed it elsewhere.
     public func refreshExposure(camera: UUID? = nil) { with(camera) { $0.readExposure() } }
 
+    /// Returns the current VISCA pan, tilt and estimated horizontal field of view in
+    /// hundredths of a degree. The callback runs on the main queue.
+    public func readTrackingPosition(camera id: UUID, done: @escaping (PTZPosition?) -> Void) {
+        queue.async {
+            guard let link = self.links[id] as? VISCALink else {
+                DispatchQueue.main.async { done(nil) }
+                return
+            }
+            link.readPosition { position in
+                DispatchQueue.main.async { done(position) }
+            }
+        }
+    }
+
     /// Reads the camera now and saves it as a shot: a new one, or over `replacing`. A position
     /// shot keeps pan, tilt and zoom; an exposure shot keeps gain, shutter and iris.
     /// Calls back on the main thread with false if the camera couldn't say.
