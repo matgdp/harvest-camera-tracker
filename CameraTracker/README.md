@@ -25,7 +25,9 @@ The current build requires an **Intel Mac running macOS 14 or later**. The downl
    tilt when the subject's size can be measured. **Auto zoom** controls whether the
    app maintains that size as the subject moves.
    Turn off **Move camera** to test tracking with the video and tracking box alone.
-   Auto zoom starts off. **Stop** or Escape stops tracking and manual motion.
+   Auto zoom starts off. Hold an arrow key to pan or tilt manually and release it
+   to stop. Manual movement takes over from tracking. **Stop** or Escape stops
+   tracking and manual motion.
 4. The app takes additional appearance samples every few seconds when it has a
    confident match. **Capture reference** pins a sample until you replace it or
    stop tracking. If the subject disappears, the camera holds the shot and the

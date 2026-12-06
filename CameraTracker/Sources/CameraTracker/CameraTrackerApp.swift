@@ -9,9 +9,51 @@ final class CameraSession {
     let feed = RTSPFeed()
     lazy var tracker = AutoTracker(ptz: ptz)
 
+    private enum Arrow: UInt16 {
+        case left = 123, right = 124, down = 125, up = 126
+    }
+
+    private var heldArrows: Set<Arrow> = []
+    var manualMovementEnabled = false {
+        didSet { if !manualMovementEnabled { stopManualMotion() } }
+    }
+
+    func handleArrow(_ event: NSEvent) -> NSEvent? {
+        guard let arrow = Arrow(rawValue: event.keyCode) else { return event }
+        if event.type == .keyUp {
+            guard heldArrows.remove(arrow) != nil else { return event }
+            updateKeyboardDrive()
+            return nil
+        }
+        guard manualMovementEnabled, let window = event.window, window.isKeyWindow,
+              window.sheetParent == nil, window.attachedSheet == nil,
+              !(window.firstResponder is NSTextView),
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
+            return event
+        }
+        if !event.isARepeat, heldArrows.insert(arrow).inserted { updateKeyboardDrive() }
+        return nil
+    }
+
+    private func updateKeyboardDrive() {
+        guard let id = ptz.current?.id else { return }
+        let x = (heldArrows.contains(.right) ? 0.35 : 0) - (heldArrows.contains(.left) ? 0.35 : 0)
+        let y = (heldArrows.contains(.up) ? 0.35 : 0) - (heldArrows.contains(.down) ? 0.35 : 0)
+        if x == 0 && y == 0 {
+            ptz.stopDrive(camera: id)
+        } else {
+            ptz.drive(x: x, y: y, camera: id)
+        }
+    }
+
+    func stopManualMotion() {
+        heldArrows.removeAll()
+        ptz.stopAllManual()
+    }
+
     func stopMotion() {
         tracker.stopAll()
-        ptz.stopAllManual()
+        stopManualMotion()
     }
 
     func disconnect() {
@@ -22,6 +64,18 @@ final class CameraSession {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var arrowMonitor: Any?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        arrowMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
+            CameraSession.shared.handleArrow(event)
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let arrowMonitor { NSEvent.removeMonitor(arrowMonitor) }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         CameraSession.shared.stopMotion()
         CameraSession.shared.feed.stop()
@@ -30,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidResignActive(_ notification: Notification) {
-        CameraSession.shared.ptz.stopAllManual()
+        CameraSession.shared.stopManualMotion()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -184,6 +238,7 @@ struct TrackerView: View {
             HStack(spacing: 8) {
                 HStack(spacing: 8) {
                     Text("Manual").foregroundStyle(.secondary)
+                        .help("Hold an arrow key to pan or tilt. Release to stop.")
                     move("Left", "arrow.left", -0.35, 0)
                     move("Up", "arrow.up", 0, 0.35)
                     move("Down", "arrow.down", 0, -0.35)
@@ -210,6 +265,7 @@ struct TrackerView: View {
         .onAppear {
             migrateLegacyCamera()
             tracker.ptzEnabled = canMoveCamera
+            session.manualMovementEnabled = canMoveCamera
         }
         .sheet(item: $editingCamera) { profile in
             CameraProfileEditor(
@@ -253,9 +309,12 @@ struct TrackerView: View {
             .padding(20)
             .frame(width: 380, height: 300)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            session.stopManualMotion()
+        }
         .onChange(of: canMoveCamera) { _, enabled in
             tracker.ptzEnabled = enabled
-            if !enabled { ptz.stopAllManual() }
+            session.manualMovementEnabled = enabled
         }
     }
 
