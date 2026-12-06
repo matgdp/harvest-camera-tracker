@@ -6,19 +6,23 @@ struct FramingRule: Codable, Hashable {
     var scale: Double?
 }
 
-enum HorizontalFraming: String, CaseIterable, Identifiable {
-    case left = "Left third"
-    case center = "Center"
-    case right = "Right third"
+/// A deliberate shot change approaches the selected size once and stops at the target.
+struct ShotReframe {
+    let expires: Date
+    private var direction: Double?
 
-    var id: Self { self }
+    init(now: Date) {
+        expires = now.addingTimeInterval(12)
+    }
 
-    var position: CGFloat {
-        switch self {
-        case .left: return 1.0 / 3
-        case .center: return 0.5
-        case .right: return 2.0 / 3
-        }
+    mutating func nextZoom(target: Double, measured: Double) -> Double? {
+        guard target > 0, measured > 0 else { return nil }
+        let error = log(target / measured)
+        guard abs(error) > 0.12 else { return nil }
+        let sign = error > 0 ? 1.0 : -1.0
+        guard direction == nil || direction == sign else { return nil }
+        direction = sign
+        return sign * min(0.36, max(0.21, abs(error) * 0.40))
     }
 }
 
@@ -35,9 +39,8 @@ struct TrackingMotion {
     var isStopped: Bool { panAxis.step == 0 && tiltAxis.step == 0 }
 
     mutating func correct(panError: Double, tiltError: Double, latestPanError: Double, latestTiltError: Double,
-                          at time: TimeInterval, offCenter: Bool = false) {
-        panAxis.correct(error: panError, latest: latestPanError, start: offCenter ? 0.10 : 0.17,
-                        stop: offCenter ? 0.06 : 0.11, limit: 3, at: time)
+                          at time: TimeInterval) {
+        panAxis.correct(error: panError, latest: latestPanError, start: 0.17, stop: 0.11, limit: 3, at: time)
         tiltAxis.correct(error: tiltError, latest: latestTiltError, start: 0.14, stop: 0.09, limit: 2, at: time)
     }
 

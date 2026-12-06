@@ -57,11 +57,11 @@ struct TrackerView: View {
     @AppStorage("savedCameras") private var cameraData = Data()
     @AppStorage("selectedCameraID") private var selectedCameraID = ""
     @State private var editingCamera: CameraProfile?
+    @State private var reorderingCameras = false
     @State private var connectedProfileID: UUID?
     @State private var shot = ShotSize.waist
     @State private var autoZoom = false
     @AppStorage("cameraTrackerPTZEnabled") private var ptzEnabled = true
-    @AppStorage("cameraTrackerFraming") private var horizontalFraming = HorizontalFraming.center
     @State private var message: String?
 
     init(session: CameraSession) {
@@ -112,6 +112,7 @@ struct TrackerView: View {
                 }
                 .frame(height: 32)
                 Button("Add Camera…") { editingCamera = CameraProfile() }
+                Button("Reorder…") { reorderingCameras = true }.disabled(savedCameras.count < 2)
                 Button("Edit…") { editingCamera = selectedCamera }.disabled(selectedCamera == nil)
                 Button("Disconnect", action: disconnect).disabled(connectedProfileID == nil)
             }
@@ -168,13 +169,6 @@ struct TrackerView: View {
                 .onChange(of: shot) { _, size in
                     if let camera { tracker.setSize(camera.id, size) }
                 }
-                Picker("Position", selection: $horizontalFraming) {
-                    ForEach(HorizontalFraming.allCases) { position in
-                        Text(position.rawValue).tag(position)
-                    }
-                }
-                .fixedSize()
-                .onChange(of: horizontalFraming) { _, value in tracker.horizontalFraming = value }
                 Toggle("Auto zoom", isOn: $autoZoom)
                     .disabled(!ptzEnabled)
                     .onChange(of: autoZoom) { _, value in tracker.autoZoom = value }
@@ -215,7 +209,6 @@ struct TrackerView: View {
         .padding(20)
         .onAppear {
             migrateLegacyCamera()
-            tracker.horizontalFraming = horizontalFraming
             tracker.ptzEnabled = canMoveCamera
         }
         .sheet(item: $editingCamera) { profile in
@@ -225,6 +218,40 @@ struct TrackerView: View {
                 save: saveCamera,
                 remove: removeCamera
             )
+        }
+        .sheet(isPresented: $reorderingCameras) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Camera order").font(.headline)
+                Text("Top to bottom matches the buttons from left to right.")
+                    .foregroundStyle(.secondary)
+                List {
+                    ForEach(savedCameras) { profile in
+                        HStack {
+                            Text(profile.name)
+                            Spacer()
+                            Button("Move up", systemImage: "arrow.up") {
+                                moveCamera(profile, by: -1)
+                            }
+                            .labelStyle(.iconOnly)
+                            .disabled(savedCameras.first?.id == profile.id)
+                            .accessibilityLabel("Move \(profile.name) up")
+                            Button("Move down", systemImage: "arrow.down") {
+                                moveCamera(profile, by: 1)
+                            }
+                            .labelStyle(.iconOnly)
+                            .disabled(savedCameras.last?.id == profile.id)
+                            .accessibilityLabel("Move \(profile.name) down")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button("Done") { reorderingCameras = false }.keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20)
+            .frame(width: 380, height: 300)
         }
         .onChange(of: canMoveCamera) { _, enabled in
             tracker.ptzEnabled = enabled
@@ -267,6 +294,14 @@ struct TrackerView: View {
     private func persist(_ profiles: [CameraProfile]) {
         guard let data = try? JSONEncoder().encode(profiles) else { return }
         cameraData = data
+    }
+
+    private func moveCamera(_ profile: CameraProfile, by offset: Int) {
+        var profiles = savedCameras
+        guard let index = profiles.firstIndex(where: { $0.id == profile.id }),
+              profiles.indices.contains(index + offset) else { return }
+        profiles.swapAt(index, index + offset)
+        persist(profiles)
     }
 
     private func saveCamera(_ profile: CameraProfile) {

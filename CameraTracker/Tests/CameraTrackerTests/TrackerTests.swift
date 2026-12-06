@@ -145,16 +145,13 @@ final class TrackingMotionTests: XCTestCase {
         motion.correct(panError: pan, tiltError: tilt, latestPanError: pan, latestTiltError: tilt, at: time)
     }
 
-    func testThirdsMoveFromCenterTowardTheSelectedPosition() {
-        for framing in [HorizontalFraming.left, .right] {
-            let error = Double(0.5 - framing.position)
-            var motion = TrackingMotion()
-            for time in [0.0, 0.4] {
-                motion.correct(panError: error, tiltError: 0, latestPanError: error, latestTiltError: 0,
-                               at: time, offCenter: true)
-            }
-            XCTAssertGreaterThan(motion.pan * error, 0)
-        }
+    func testExplicitReframeZoomsOutForFullAndInForWaist() throws {
+        var full = ShotReframe(now: Date())
+        XCTAssertLessThan(try XCTUnwrap(full.nextZoom(target: ShotSize.full.scale, measured: ShotSize.waist.scale)), 0)
+        XCTAssertNil(full.nextZoom(target: ShotSize.full.scale, measured: ShotSize.full.scale))
+        var waist = ShotReframe(now: Date())
+        XCTAssertGreaterThan(try XCTUnwrap(waist.nextZoom(target: ShotSize.waist.scale, measured: ShotSize.full.scale)), 0)
+        XCTAssertNil(waist.nextZoom(target: ShotSize.waist.scale, measured: 0.27), "An overshoot ends the explicit move.")
     }
 
     func testSmallMovementsAndBriefExcursionsHoldTheShot() {

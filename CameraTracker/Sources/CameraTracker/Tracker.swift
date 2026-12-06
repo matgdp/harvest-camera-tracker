@@ -116,6 +116,7 @@ final class AutoTracker: ObservableObject {
         var readyAfter = Date.distantPast
         var motion = TrackingMotion()
         var recovery = IdentityMatch.Recovery()
+        var shotReframe: ShotReframe?
         var zoomWrongSince: Date?
         var zoomReadyAfter = Date.distantPast
 
@@ -139,7 +140,6 @@ final class AutoTracker: ObservableObject {
 
     private let ptz: PTZController
     var autoZoom = false
-    var horizontalFraming = HorizontalFraming.center
     var ptzEnabled = false {
         didSet {
             guard oldValue, !ptzEnabled else { return }
@@ -148,6 +148,7 @@ final class AutoTracker: ObservableObject {
                 sessions[id]?.motion = TrackingMotion()
                 sessions[id]?.readyAfter = .distantPast
                 sessions[id]?.zoomWrongSince = nil
+                sessions[id]?.shotReframe = nil
             }
         }
     }
@@ -186,8 +187,12 @@ final class AutoTracker: ObservableObject {
         s.asked = size
         s.size = size
         s.holdScale = size.scale
-        // A size picked on purpose reframes now, without the usual wait.
-        s.zoomWrongSince = .distantPast
+        // Give a deliberate shot change its own short zoom sequence.
+        ptz.cancelTrackingMotion(camera: id)
+        s.motion = TrackingMotion()
+        s.shotReframe = ptzEnabled ? ShotReframe(now: Date()) : nil
+        s.zoomWrongSince = nil
+        s.zoomReadyAfter = .distantPast
         sessions[id] = s
     }
 
@@ -427,12 +432,31 @@ final class AutoTracker: ObservableObject {
     private func steer(_ s: inout Session, _ person: TrackedPerson, now: Date, motionDeadline: DispatchTime) {
         guard ptzEnabled, let point = s.framingPoint else { return }
         let latest = person.steeringPoint
-        s.motion.correct(panError: point.x - horizontalFraming.position, tiltError: s.size.eyeLine - point.y,
-                         latestPanError: latest.x - horizontalFraming.position, latestTiltError: s.size.eyeLine - latest.y,
-                         at: ProcessInfo.processInfo.systemUptime, offCenter: horizontalFraming != .center)
+        if var reframe = s.shotReframe {
+            if now >= reframe.expires {
+                s.shotReframe = nil
+            } else if let target = s.holdScale, let measured = person.scale {
+                let zoom = reframe.nextZoom(target: target, measured: measured)
+                // Center before tightening so the subject stays in the shot. Widening can go first.
+                let safeToTighten = abs(latest.x - 0.5) < 0.18 && abs(s.size.eyeLine - latest.y) < 0.15
+                if let zoom, zoom < 0 || safeToTighten {
+                    s.shotReframe = reframe
+                    s.motion = TrackingMotion()
+                    s.readyAfter = now.addingTimeInterval(1.0)
+                    s.zoomReadyAfter = now.addingTimeInterval(2)
+                    ptz.trackDrive(pan: 0, tilt: 0, until: motionDeadline, camera: s.camera)
+                    ptz.trackPulse(zoom: zoom, duration: 0.45, camera: s.camera)
+                    return
+                }
+                if zoom == nil { s.shotReframe = nil }
+            }
+        }
+        s.motion.correct(panError: point.x - 0.5, tiltError: s.size.eyeLine - point.y,
+                         latestPanError: latest.x - 0.5, latestTiltError: s.size.eyeLine - latest.y,
+                         at: ProcessInfo.processInfo.systemUptime)
         ptz.trackDrive(pan: s.motion.pan, tilt: s.motion.tilt, until: motionDeadline, camera: s.camera)
 
-        guard s.motion.isStopped, autoZoom, now >= s.zoomReadyAfter,
+        guard s.shotReframe == nil, s.motion.isStopped, autoZoom, now >= s.zoomReadyAfter,
               let target = s.holdScale, let measured = person.scale, target > 0, measured > 0,
               abs(log(target / measured)) > 0.3 else {
             s.zoomWrongSince = nil

@@ -14,13 +14,16 @@ The current build requires an **Intel Mac running macOS 14 or later**. The downl
 1. Install FFmpeg with `brew install ffmpeg` if Homebrew is installed. The app
    checks `/usr/local/bin/ffmpeg` and `/opt/homebrew/bin/ffmpeg`.
 2. Choose **Add Camera**, enter the camera name and address, then save it. Click a
-   saved camera's button to start VISCA and RTSP or to switch cameras. VISCA TCP
+   saved camera's button to start VISCA and RTSP or to switch cameras. Use **Reorder**
+   to change the order of the buttons. VISCA TCP
    defaults to port `5678`. RTSP defaults to port `554` and path `/2` on many
    PTZOptics models. Check your camera's web UI for its stream path. If RTSP
    cannot start, the app retries automatically. **Retry Video** is available
    when those attempts have ended.
 3. Click a person in the video or select **Start Tracking** to acquire the person
-   nearest the center. **Position** sets left third, center, or right third.
+   nearest the center. While tracking, changing **Framing** adjusts both zoom and
+   tilt when the subject's size can be measured. **Auto zoom** controls whether the
+   app maintains that size as the subject moves.
    Turn off **Move camera** to test tracking with the video and tracking box alone.
    Auto zoom starts off. **Stop** or Escape stops tracking and manual motion.
 4. The app takes additional appearance samples every few seconds when it has a
