@@ -13,23 +13,21 @@ The current build requires an **Intel Mac running macOS 14 or later**. The downl
 
 1. Install FFmpeg with `brew install ffmpeg` if Homebrew is installed. The app
    checks `/usr/local/bin/ffmpeg` and `/opt/homebrew/bin/ffmpeg`.
-2. Open Camera Tracker, choose **Add Camera**, enter the name and IP you use in Companion,
-   then save it and click **Connect**. The default VISCA TCP port is `5678`. The default RTSP address uses
-   port `554` and path `/2`, the lower-resolution stream on many PTZOptics models.
-   Use the path from your camera's web UI if it differs, for example `/1` or
-   `/stream2`. This version supports RTSP streams without authentication.
-   Add more cameras the same way. The Camera menu remembers your selection. While connected,
-   choosing a different camera stops tracking on the old one and connects the newly selected camera.
-3. Wait for both VISCA and RTSP to connect. While the camera is off air, click
-   someone in the preview or use **Start Tracking** to follow the person nearest
-   the center. **Stop** or Escape stops tracking and continuous manual motion.
-   The tracker can use the shoulders and torso for framing when the face turns away.
-   Auto zoom starts off. If the app loses the subject, it holds the camera and looks
-   for a clear appearance match for up to 12 seconds. If it cannot find the person,
-   click them again. While following, choose **Capture reference** to keep how
-   the selected person looks in the current frame, or **Update reference** to
-   replace it. Appearance samples stay in memory for that tracking session.
-   Hold a directional control for manual pan or tilt.
+2. Choose **Add Camera**, enter the camera name and address, then save it. Click a
+   saved camera's button to start VISCA and RTSP or to switch cameras. VISCA TCP
+   defaults to port `5678`. RTSP defaults to port `554` and path `/2` on many
+   PTZOptics models. Check your camera's web UI for its stream path. If RTSP
+   cannot start, the app retries automatically. **Retry Video** is available
+   when those attempts have ended.
+3. Click a person in the video or select **Start Tracking** to acquire the person
+   nearest the center. **Position** sets left third, center, or right third.
+   Turn off **Move camera** to test tracking with the video and tracking box alone.
+   Auto zoom starts off. **Stop** or Escape stops tracking and manual motion.
+4. The app takes additional appearance samples every few seconds when it has a
+   confident match. **Capture reference** pins a sample until you replace it or
+   stop tracking. If the subject disappears, the camera holds the shot and the
+   app keeps looking for a clear match. Click someone in the video to switch
+   subjects. Appearance samples stay in memory for the tracking session.
 
 ## Build from source
 

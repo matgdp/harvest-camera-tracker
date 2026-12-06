@@ -96,9 +96,7 @@ struct TrackedPerson {
 /// once. Manual zoom also stops tracking.
 final class AutoTracker: ObservableObject {
 
-    enum Phase: String { case starting, following, searching, lost }
-
-    private static let recoveryWindow: TimeInterval = 12
+    enum Phase: String { case starting, following, searching }
 
     struct Session {
         let camera: UUID
@@ -141,6 +139,18 @@ final class AutoTracker: ObservableObject {
 
     private let ptz: PTZController
     var autoZoom = false
+    var horizontalFraming = HorizontalFraming.center
+    var ptzEnabled = false {
+        didSet {
+            guard oldValue, !ptzEnabled else { return }
+            for id in Array(sessions.keys) {
+                ptz.cancelTrackingMotion(camera: id)
+                sessions[id]?.motion = TrackingMotion()
+                sessions[id]?.readyAfter = .distantPast
+                sessions[id]?.zoomWrongSince = nil
+            }
+        }
+    }
 
     init(ptz: PTZController) { self.ptz = ptz; attach() }
 
@@ -204,7 +214,7 @@ final class AutoTracker: ObservableObject {
     // MARK: Frames
 
     private func frame(_ img: CGImage, _ id: UUID) {
-        guard let session = sessions[id], session.phase != .lost, Date() >= session.readyAfter, !busy else { return }
+        guard let session = sessions[id], Date() >= session.readyAfter, !busy else { return }
         let token = session.token, readyAfter = session.readyAfter
         let motionDeadline = DispatchTime.now() + TrackingMotion.observationLifetime
         busy = true
@@ -214,7 +224,7 @@ final class AutoTracker: ObservableObject {
                 guard let self else { return }
                 self.busy = false
                 guard let current = self.sessions[id], current.token == token,
-                      current.phase != .lost, current.readyAfter == readyAfter,
+                      current.readyAfter == readyAfter,
                       DispatchTime.now() < motionDeadline else { return }
                 self.update(id, people, motionDeadline: motionDeadline)
             }
@@ -343,8 +353,7 @@ final class AutoTracker: ObservableObject {
                                     appearance: p.appearance?.distance(to: appearances))
         }
         // After a gap, use appearance across the whole frame, with the camera stationary.
-        if gone < Self.recoveryWindow, !appearances.isEmpty,
-           s.phase == .searching || gone >= TrackingMotion.observationLifetime {
+        if s.phase == .searching || gone >= TrackingMotion.observationLifetime {
             if s.phase != .searching { ptz.cancelTrackingMotion(camera: id) }
             if let i = s.recovery.observe(candidates, centers: people.map { $0.box.center }, reach: reach, model: model) {
                 s.target = people[i]
@@ -366,11 +375,14 @@ final class AutoTracker: ObservableObject {
            !TrackingMotion.canKeepSubject(gap: gone, confirmedAppearance: sure, distance: candidates[i].appearance) {
             choice = .wait
         }
+        if let i = IdentityMatch.clearAppearanceMatch(candidates, model: model) {
+            choice = .take(i, sure: true)
+        }
         if choice == .wait, s.phase == .following, gone < TrackingMotion.observationLifetime,
            let i = IdentityMatch.continuingBody(previous: last.box, boxes: people.map(\.box)) {
             choice = .take(i, sure: false)
         }
-        if gone < Self.recoveryWindow, case let .take(i, sure) = choice {
+        if case let .take(i, sure) = choice {
             let next = people[i]
             learn(&s, next, candidates, i, sure: sure, reach: reach, gone: gone, now: now)
             s.target = next
@@ -380,14 +392,13 @@ final class AutoTracker: ObservableObject {
             let previous = s.framingPoint ?? point
             s.framingPoint = CGPoint(x: previous.x + (point.x - previous.x) * 0.65,
                                      y: previous.y + (point.y - previous.y) * 0.60)
-            if gone >= TrackingMotion.observationLifetime { s.motion = TrackingMotion() }
             steer(&s, next, now: now, motionDeadline: motionDeadline)
         } else {
             ptz.cancelTrackingMotion(camera: id)
             s.motion = TrackingMotion()
             s.zoomWrongSince = nil
             s.aloneSince = nil
-            s.phase = gone >= Self.recoveryWindow ? .lost : .searching
+            s.phase = .searching
         }
         sessions[id] = s
     }
@@ -407,18 +418,18 @@ final class AutoTracker: ObservableObject {
                 if let d = c.appearance { s.otherLook = s.otherLook.map { $0 + (d - $0) * 0.2 } ?? d }
             }
         }
-        guard now.timeIntervalSince(s.galleryAt) > 0.7 else { return }
+        guard now.timeIntervalSince(s.galleryAt) >= 3 else { return }
         s.galleryAt = now
         if s.gallery.count >= 6, s.gallery.count > s.anchors { s.gallery.remove(at: s.anchors) }
         if s.gallery.count < 6 { s.gallery.append(look) }
     }
 
     private func steer(_ s: inout Session, _ person: TrackedPerson, now: Date, motionDeadline: DispatchTime) {
-        guard let point = s.framingPoint else { return }
+        guard ptzEnabled, let point = s.framingPoint else { return }
         let latest = person.steeringPoint
-        s.motion.correct(panError: point.x - 0.5, tiltError: s.size.eyeLine - point.y,
-                         latestPanError: latest.x - 0.5, latestTiltError: s.size.eyeLine - latest.y,
-                         at: ProcessInfo.processInfo.systemUptime)
+        s.motion.correct(panError: point.x - horizontalFraming.position, tiltError: s.size.eyeLine - point.y,
+                         latestPanError: latest.x - horizontalFraming.position, latestTiltError: s.size.eyeLine - latest.y,
+                         at: ProcessInfo.processInfo.systemUptime, offCenter: horizontalFraming != .center)
         ptz.trackDrive(pan: s.motion.pan, tilt: s.motion.tilt, until: motionDeadline, camera: s.camera)
 
         guard s.motion.isStopped, autoZoom, now >= s.zoomReadyAfter,
@@ -443,10 +454,13 @@ final class AutoTracker: ObservableObject {
             finish(s.camera, "No person found. Tracking stopped.")
             stop(s.camera)
         }
-        for (id, var session) in sessions where session.target != nil && session.phase != .lost
-            && now.timeIntervalSince(max(session.lastSeen, session.readyAfter)) >= Self.recoveryWindow {
+        for (id, var session) in sessions where session.phase == .following
+            && now.timeIntervalSince(max(session.lastSeen, session.readyAfter)) >= TrackingMotion.observationLifetime {
             ptz.cancelTrackingMotion(camera: id)
-            session.phase = .lost
+            session.phase = .searching
+            session.motion = TrackingMotion()
+            session.zoomWrongSince = nil
+            session.aloneSince = nil
             sessions[id] = session
         }
     }

@@ -2,6 +2,16 @@ name: Build Camera Tracker for Intel Mac
 
 on:
   workflow_dispatch:
+  push:
+    branches: [standalone-camera-tracker]
+    paths:
+      - 'CameraTracker/Sources/**'
+      - 'CameraTracker/Tests/**'
+      - 'CameraTracker/Resources/**'
+      - 'CameraTracker/Info.plist'
+      - 'CameraTracker/Package.swift'
+      - 'CameraTracker/build.sh'
+      - '.github/workflows/intel-macos.yml'
 
 permissions:
   contents: read

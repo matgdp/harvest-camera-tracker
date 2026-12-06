@@ -8,8 +8,8 @@
   <key>CFBundleExecutable</key><string>CameraTracker</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>CFBundleShortVersionString</key><string>0.2.4</string>
-  <key>CFBundleVersion</key><string>7</string>
+  <key>CFBundleShortVersionString</key><string>0.2.5</string>
+  <key>CFBundleVersion</key><string>8</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSLocalNetworkUsageDescription</key><string>Camera Tracker connects to the camera you enter for local preview video and camera movement.</string>
 </dict>

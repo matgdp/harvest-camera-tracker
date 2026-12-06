@@ -51,6 +51,14 @@ final class IdentityMatchTests: XCTestCase {
         XCTAssertEqual(IdentityMatch.Model(own: 0.2, others: 0.9).limit!, 0.55, accuracy: 0.001)
     }
 
+    func testSharpMoveCanMatchBeyondTheLocalSearchRadius() {
+        let candidates = [C(position: 0.16, appearance: 0.45), C(position: 0.36, appearance: 0.29)]
+        XCTAssertEqual(IdentityMatch.clearAppearanceMatch(candidates, model: learned), 1)
+        XCTAssertNil(IdentityMatch.clearAppearanceMatch(
+            candidates + [C(position: 0.32, appearance: 0.31)], model: learned
+        ))
+    }
+
     func testRecoveryFindsTheSameAppearanceAwayFromTheLastPosition() {
         var recovery = IdentityMatch.Recovery()
         let people = [C(position: 0.04, appearance: 0.8), C(position: 0.55, appearance: 0.30)]
@@ -135,6 +143,18 @@ final class AppearanceTests: XCTestCase {
 final class TrackingMotionTests: XCTestCase {
     private func correct(_ motion: inout TrackingMotion, pan: Double, tilt: Double = 0, at time: TimeInterval) {
         motion.correct(panError: pan, tiltError: tilt, latestPanError: pan, latestTiltError: tilt, at: time)
+    }
+
+    func testThirdsMoveFromCenterTowardTheSelectedPosition() {
+        for framing in [HorizontalFraming.left, .right] {
+            let error = Double(0.5 - framing.position)
+            var motion = TrackingMotion()
+            for time in [0.0, 0.4] {
+                motion.correct(panError: error, tiltError: 0, latestPanError: error, latestTiltError: 0,
+                               at: time, offCenter: true)
+            }
+            XCTAssertGreaterThan(motion.pan * error, 0)
+        }
     }
 
     func testSmallMovementsAndBriefExcursionsHoldTheShot() {

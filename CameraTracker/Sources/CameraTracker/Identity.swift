@@ -117,25 +117,30 @@ enum IdentityMatch {
         return index
     }
 
+    static func clearAppearanceMatch(_ people: [Candidate], model: Model) -> Int? {
+        let known = people.indices.compactMap { index in
+            people[index].appearance.map { (index: index, distance: $0) }
+        }.sorted { $0.distance < $1.distance }
+        guard let best = known.first,
+              best.distance <= min(model.limit ?? 0.45, 0.55),
+              known.dropFirst().first.map({ best.distance < $0.distance * 0.8 }) ?? true else { return nil }
+        return best.index
+    }
+
     /// Confirm the same clear appearance match at a nearby position in two consecutive frames.
     struct Recovery {
         private var previousCenter: CGPoint?
 
         mutating func observe(_ people: [Candidate], centers: [CGPoint], reach: Double, model: Model) -> Int? {
-            let known = people.indices.compactMap { index in
-                people[index].appearance.map { (index: index, distance: $0) }
-            }.sorted { $0.distance < $1.distance }
-            guard let best = known.first,
-                  best.distance <= min(model.limit ?? 0.45, 0.55),
-                  known.dropFirst().first.map({ best.distance < $0.distance * 0.8 }) ?? true else {
+            guard let best = IdentityMatch.clearAppearanceMatch(people, model: model) else {
                 previousCenter = nil
                 return nil
             }
 
-            let center = centers[best.index]
+            let center = centers[best]
             if let previousCenter, hypot(center.x - previousCenter.x, center.y - previousCenter.y) < reach {
                 self.previousCenter = nil
-                return best.index
+                return best
             }
             previousCenter = center
             return nil

@@ -6,6 +6,22 @@ struct FramingRule: Codable, Hashable {
     var scale: Double?
 }
 
+enum HorizontalFraming: String, CaseIterable, Identifiable {
+    case left = "Left third"
+    case center = "Center"
+    case right = "Right third"
+
+    var id: Self { self }
+
+    var position: CGFloat {
+        switch self {
+        case .left: return 1.0 / 3
+        case .center: return 0.5
+        case .right: return 2.0 / 3
+        }
+    }
+}
+
 /// Low VISCA speed steps for following someone without chasing small movements.
 struct TrackingMotion {
     static let observationLifetime: TimeInterval = 0.6
@@ -19,8 +35,9 @@ struct TrackingMotion {
     var isStopped: Bool { panAxis.step == 0 && tiltAxis.step == 0 }
 
     mutating func correct(panError: Double, tiltError: Double, latestPanError: Double, latestTiltError: Double,
-                          at time: TimeInterval) {
-        panAxis.correct(error: panError, latest: latestPanError, start: 0.17, stop: 0.11, limit: 3, at: time)
+                          at time: TimeInterval, offCenter: Bool = false) {
+        panAxis.correct(error: panError, latest: latestPanError, start: offCenter ? 0.10 : 0.17,
+                        stop: offCenter ? 0.06 : 0.11, limit: 3, at: time)
         tiltAxis.correct(error: tiltError, latest: latestTiltError, start: 0.14, stop: 0.09, limit: 2, at: time)
     }
 

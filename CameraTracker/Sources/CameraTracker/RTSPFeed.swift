@@ -12,14 +12,23 @@ final class RTSPFeed: ObservableObject {
     @Published private(set) var image: CGImage?
     @Published private(set) var status = "Disconnected"
     @Published private(set) var live = false
+    @Published private(set) var connecting = false
 
     private var process: Process?
     private var watchdog: Timer?
+    private var retry: DispatchWorkItem?
+    private var retriesRemaining = 0
     private var generation = UUID()
     private var lastFrame = Date()
 
     func start(url: URL) {
         stop()
+        retriesRemaining = 3
+        launch(url)
+    }
+
+    private func launch(_ url: URL) {
+        retry = nil
         let executable = ["/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg"]
             .first(where: FileManager.default.isExecutableFile(atPath:))
         guard let executable else {
@@ -27,6 +36,7 @@ final class RTSPFeed: ObservableObject {
             return
         }
 
+        connecting = true
         let token = generation
         let child = Process()
         let pipe = Pipe()
@@ -40,7 +50,7 @@ final class RTSPFeed: ObservableObject {
         do {
             try child.run()
         } catch {
-            status = "Could not start FFmpeg"
+            failed(url, reason: "Could not start FFmpeg.")
             return
         }
         process = child
@@ -50,8 +60,7 @@ final class RTSPFeed: ObservableObject {
             guard let self else { return }
             let limit: TimeInterval = self.live ? 1.5 : 10
             guard Date().timeIntervalSince(self.lastFrame) > limit else { return }
-            self.stop()
-            self.status = "No RTSP video. Check the camera’s stream settings and path."
+            self.failed(url, reason: "No RTSP video. Check the camera’s stream settings and path.")
         }
 
         let input = pipe.fileHandleForReading
@@ -70,7 +79,12 @@ final class RTSPFeed: ObservableObject {
                         defer { pending.signal() }
                         guard let self, self.generation == token, let image = Self.makeImage(data) else { return }
                         self.lastFrame = Date()
-                        if !self.live { self.live = true; self.status = "RTSP video connected" }
+                        if !self.live {
+                            self.retriesRemaining = 3
+                            self.connecting = false
+                            self.live = true
+                            self.status = "RTSP video connected"
+                        }
                         self.image = image
                         self.frames.send(image)
                     }
@@ -79,13 +93,33 @@ final class RTSPFeed: ObservableObject {
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, token == self.generation else { return }
-                self.stop()
-                self.status = "RTSP stream ended. Check the camera’s stream settings and path."
+                self.failed(url, reason: "RTSP stream ended. Check the camera’s stream settings and path.")
             }
         }
     }
 
+    private func failed(_ url: URL, reason: String) {
+        stop()
+        guard retriesRemaining > 0 else {
+            status = reason
+            return
+        }
+        retriesRemaining -= 1
+        connecting = true
+        status = "Retrying RTSP video…"
+        let token = generation
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.generation == token else { return }
+            self.launch(url)
+        }
+        retry = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
+    }
+
     func stop() {
+        retry?.cancel()
+        retry = nil
+        connecting = false
         generation = UUID()
         watchdog?.invalidate()
         watchdog = nil
