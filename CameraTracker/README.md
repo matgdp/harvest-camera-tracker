@@ -6,7 +6,7 @@ Automatic person tracking and PTZ camera control for Harvest Community Church li
 
 The current build requires an **Intel Mac running macOS 14 or later**. The download is an Intel-only, ad hoc signed test build.
 
-1. Sign in to GitHub and open the [Intel build](https://github.com/matgdp/harvest-camera-tracker/actions/runs/47674160789).
+1. Sign in to GitHub and open the [Intel build](https://github.com/matgdp/harvest-camera-tracker/actions/runs/47677467139).
 2. Under **Artifacts**, download **Camera-Tracker-Intel** and extract the ZIP. If it contains another ZIP, extract that too. The current app bundle is named `Camera Tracker.app`.
 
 ## Set up and track
