@@ -13,7 +13,7 @@ struct CameraMotionFeedback {
     private var samples: [Pose] = []
 
     mutating func record(_ pose: Pose) {
-        guard pose.horizontalFOV > 0, pose.horizontalFOV < 180,
+        guard pose.horizontalFOV > 0, 180 > pose.horizontalFOV,
               pose.time > (samples.last?.time ?? -.infinity) else { return }
         samples.append(pose)
         samples.removeAll { pose.time - $0.time > 2 }
