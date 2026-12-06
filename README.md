@@ -2,7 +2,7 @@
 
 Automatic person tracking and PTZ camera control for Harvest Community Church livestreams. The standalone app follows a person in the camera preview and moves a PTZOptics camera over VISCA.
 
-- [Download the Intel build](https://github.com/matgdp/harvest-camera-tracker/actions/runs/46291433274) from **Artifacts** after signing in to GitHub. Select **Camera-Tracker-Intel**. The current build requires **an Intel Mac running macOS 14 or later**.
+- [Download the Intel build](https://github.com/matgdp/harvest-camera-tracker/actions/runs/47674160789) from **Artifacts** after signing in to GitHub. Select **Camera-Tracker-Intel**. The current build requires **an Intel Mac running macOS 14 or later**.
 - [Read the setup and build instructions](https://github.com/matgdp/harvest-camera-tracker/blob/standalone-camera-tracker/CameraTracker/README.md) for the standalone app.
 
 Harvest Camera Tracker was adapted from [Churchfront Video](https://github.com/Churchfront/churchfront-video). The original project documentation follows.
