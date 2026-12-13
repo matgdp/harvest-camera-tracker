@@ -147,6 +147,8 @@ struct TrackerView: View {
     private var tracking: AutoTracker.Session? { camera.flatMap { tracker.sessions[$0.id] } }
     private var answering: Bool { camera.map { ptz.online.contains($0.id) } ?? false }
 
+    private var viscaIssue: String? { camera.flatMap { ptz.connectionIssues[$0.id] } }
+
     private var canMoveCamera: Bool { ptzEnabled && answering && feed.live }
 
     var body: some View {
@@ -240,6 +242,9 @@ struct TrackerView: View {
             if connectedProfileID != nil {
                 tracker.diagnostics.record(connected ? "VISCA TCP connected." : "VISCA TCP disconnected. Retrying.")
             }
+        }
+        .onChange(of: viscaIssue) { _, issue in
+            if let issue { tracker.diagnostics.record(issue) }
         }
         .onChange(of: feed.status) { _, status in
             if connectedProfileID != nil { tracker.diagnostics.record(status) }
@@ -342,8 +347,8 @@ struct TrackerView: View {
     }
 
     private var viscaStatus: some View {
-        Label(answering ? "VISCA TCP connected" : camera == nil ? "VISCA disconnected" : "Waiting for VISCA TCP",
-              systemImage: answering ? "checkmark.circle" : "circle")
+        Label(answering ? "VISCA TCP connected" : viscaIssue ?? (camera == nil ? "VISCA disconnected" : "Waiting for VISCA TCP"),
+              systemImage: answering ? "checkmark.circle" : viscaIssue == nil ? "circle" : "exclamationmark.circle")
     }
 
     private var videoStatus: some View {

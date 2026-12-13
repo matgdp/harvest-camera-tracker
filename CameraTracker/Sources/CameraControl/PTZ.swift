@@ -278,6 +278,7 @@ final class VISCALink: PTZLink {
     private let queue: DispatchQueue
     private var conn: NWConnection?
     private var seq: UInt32 = 0
+    var onConnectionIssue: ((String?) -> Void)?
     var onState: ((Bool) -> Void)?
     var onPresets: (([Int: String]) -> Void)?
     var onModel: ((String) -> Void)?
@@ -331,8 +332,14 @@ final class VISCALink: PTZLink {
             guard let self, let c, c === self.conn else { return }
             switch st {
             case .ready:
+                self.onConnectionIssue?(nil)
                 if self.camera.proto == .rawTCP { self.online = true; self.readExposure() }
-            case .failed, .waiting:
+            case .failed(let error), .waiting(let error):
+                if #available(macOS 15, *), c.currentPath?.unsatisfiedReason == .localNetworkDenied {
+                    self.onConnectionIssue?("VISCA blocked by macOS Local Network access")
+                } else {
+                    self.onConnectionIssue?(Self.connectionIssue(for: error))
+                }
                 self.online = false
                 c.cancel()
                 self.queue.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -350,6 +357,16 @@ final class VISCALink: PTZLink {
             // Reset the camera's sequence number, then ask for power so we know it answers.
             c.send(content: Data([0x02, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0x01]), completion: .contentProcessed { _ in })
             send([0x81, 0x09, 0x04, 0x00, 0xFF], inquiry: true)
+        }
+    }
+
+    private static func connectionIssue(for error: NWError) -> String {
+        switch error {
+        case .posix(.ECONNREFUSED): return "VISCA port refused the connection"
+        case .posix(.ETIMEDOUT): return "VISCA connection timed out"
+        case .posix(.ENETUNREACH), .posix(.EHOSTUNREACH): return "VISCA camera is unreachable"
+        case .dns: return "VISCA camera name could not be resolved"
+        default: return "VISCA connection failed"
         }
     }
 
@@ -949,6 +966,7 @@ public final class PTZController: ObservableObject {
         }
     }
     @Published public private(set) var online: Set<UUID> = []
+    @Published public private(set) var connectionIssues: [UUID: String] = [:]
     /// Preset names the cameras report themselves (Canon), by camera.
     @Published public private(set) var reportedPresets: [UUID: [Int: String]] = [:]
     @Published public private(set) var models: [UUID: String] = [:]
@@ -988,6 +1006,7 @@ public final class PTZController: ObservableObject {
 
     private func restart() {
         let cams = cameras
+        if !connectionIssues.isEmpty { connectionIssues = [:] }
         queue.async {
             for camera in Array(self.trackingStops.keys) { self.finishTrackingPulse(camera) }
             for l in self.links.values { l.stop() }
@@ -996,6 +1015,15 @@ public final class PTZController: ObservableObject {
                 let l: PTZLink = c.proto == .canonXC ? CanonLink(c, queue: self.queue) : VISCALink(c, queue: self.queue)
                 l.onState = { [weak self] on in
                     DispatchQueue.main.async { if on { self?.online.insert(c.id) } else { self?.online.remove(c.id) } }
+                }
+                if let visca = l as? VISCALink {
+                    visca.onConnectionIssue = { [weak self] issue in
+                        DispatchQueue.main.async {
+                            guard let self, self.cameras.contains(where: { $0.id == c.id }),
+                                  self.connectionIssues[c.id] != issue else { return }
+                            self.connectionIssues[c.id] = issue
+                        }
+                    }
                 }
                 l.onPresets = { [weak self] names in DispatchQueue.main.async { self?.reportedPresets[c.id] = names } }
                 l.onModel = { [weak self] m in DispatchQueue.main.async { self?.models[c.id] = m } }
