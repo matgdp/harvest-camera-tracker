@@ -22,6 +22,10 @@ struct CameraProfile: Codable, Identifiable, Equatable {
         return profile
     }
 
+    func usesSameConnection(as other: Self) -> Bool {
+        host == other.host && viscaPort == other.viscaPort && rtspPort == other.rtspPort && path == other.path
+    }
+
     var streamURL: URL? {
         guard let port = UInt16(rtspPort), port > 0, path.hasPrefix("/") else { return nil }
         var stream = URLComponents()

@@ -122,6 +122,7 @@ struct TrackerView: View {
     @State private var editingCamera: CameraProfile?
     @State private var reorderingCameras = false
     @State private var connectedProfileID: UUID?
+    @State private var restoredCamera = false
     @State private var shot = ShotSize.waist
     @State private var autoZoom = false
     @AppStorage("cameraTrackerPTZEnabled") private var ptzEnabled = true
@@ -186,7 +187,7 @@ struct TrackerView: View {
         }
         .padding(16)
         .onAppear {
-            migrateLegacyCamera()
+            restoreCamera()
             tracker.ptzEnabled = canMoveCamera
             session.manualMovementEnabled = canMoveCamera
         }
@@ -234,6 +235,14 @@ struct TrackerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
             session.stopManualMotion()
+        }
+        .onChange(of: answering) { _, connected in
+            if connectedProfileID != nil {
+                tracker.diagnostics.record(connected ? "VISCA TCP connected." : "VISCA TCP disconnected. Retrying.")
+            }
+        }
+        .onChange(of: feed.status) { _, status in
+            if connectedProfileID != nil { tracker.diagnostics.record(status) }
         }
         .onChange(of: canMoveCamera) { _, enabled in
             tracker.ptzEnabled = enabled
@@ -290,6 +299,9 @@ struct TrackerView: View {
                 Button("Reorder…") { reorderingCameras = true }.disabled(savedCameras.count < 2)
                 Button("Edit Selected Camera…") { editingCamera = selectedCamera }.disabled(selectedCamera == nil)
                 Divider()
+                if let selectedCamera {
+                    Button(connectedProfileID == nil ? "Connect" : "Reconnect") { connect(selectedCamera) }
+                }
                 Button("Disconnect", action: disconnect).disabled(connectedProfileID == nil)
             } label: {
                 Label("Cameras", systemImage: "gearshape")
@@ -306,7 +318,11 @@ struct TrackerView: View {
 
     private func selectCamera(_ profile: CameraProfile) {
         selectedCameraID = profile.id.uuidString
-        if connectedProfileID != profile.id { connect(profile) }
+        if connectedProfileID != profile.id || (!answering && !feed.connecting) {
+            connect(profile)
+        } else if !feed.live, !feed.connecting, let url = profile.streamURL {
+            feed.start(url: url)
+        }
     }
 
     private var connectionStatus: some View {
@@ -333,9 +349,14 @@ struct TrackerView: View {
     private var videoStatus: some View {
         HStack {
             Text(feed.status)
-            if !feed.live && !feed.connecting, let selectedCamera,
-               connectedProfileID == selectedCamera.id, let url = selectedCamera.streamURL {
-                Button("Retry Video") { feed.start(url: url) }.fixedSize()
+            if let selectedCamera {
+                if connectedProfileID == nil {
+                    Button("Connect") { connect(selectedCamera) }.fixedSize()
+                } else if !answering, !feed.connecting {
+                    Button("Reconnect") { connect(selectedCamera) }.fixedSize()
+                } else if !feed.live, !feed.connecting, let url = selectedCamera.streamURL {
+                    Button("Retry Video") { feed.start(url: url) }.fixedSize()
+                }
             }
         }
     }
@@ -476,6 +497,13 @@ struct TrackerView: View {
         }
     }
 
+    private func restoreCamera() {
+        guard !restoredCamera else { return }
+        restoredCamera = true
+        migrateLegacyCamera()
+        if connectedProfileID == nil, let selectedCamera { connect(selectedCamera) }
+    }
+
     private func migrateLegacyCamera() {
         guard cameraData.isEmpty else {
             if selectedCamera == nil { selectedCameraID = savedCameras.first?.id.uuidString ?? "" }
@@ -512,14 +540,19 @@ struct TrackerView: View {
 
     private func saveCamera(_ profile: CameraProfile) {
         var profiles = savedCameras
+        let previous = profiles.first { $0.id == profile.id }
         if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
             profiles[index] = profile
         } else {
             profiles.append(profile)
         }
         persist(profiles)
-        selectedCameraID = profile.id.uuidString
-        if camera != nil { connect(profile) }
+        if let previous, !profile.usesSameConnection(as: previous) {
+            selectedCameraID = profile.id.uuidString
+            connect(profile)
+        } else {
+            selectCamera(profile)
+        }
     }
 
     private func removeCamera(_ profile: CameraProfile) {
@@ -532,8 +565,12 @@ struct TrackerView: View {
     }
 
     private func connect(_ profile: CameraProfile) {
-        guard let url = profile.streamURL, let port = UInt16(profile.viscaPort) else { return }
+        guard let url = profile.streamURL, let port = UInt16(profile.viscaPort), port > 0 else {
+            message = "Check the saved camera address, ports, and RTSP path."
+            return
+        }
         disconnect()
+        tracker.diagnostics.record("Starting VISCA TCP and RTSP video.")
         connectedProfileID = profile.id
         var camera = PTZCamera()
         camera.host = profile.host
