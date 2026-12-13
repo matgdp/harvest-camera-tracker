@@ -6,7 +6,7 @@ Automatic person tracking and PTZ camera control for Harvest Community Church li
 
 The current build requires an **Intel Mac running macOS 14 or later**. The download is an Intel-only, ad hoc signed test build.
 
-1. Sign in to GitHub and open the [Intel build](https://github.com/matgdp/harvest-camera-tracker/actions/runs/49136693999).
+1. Sign in to GitHub and open the [Intel build](https://github.com/matgdp/harvest-camera-tracker/actions/runs/49137962707).
 2. Under **Artifacts**, download **Camera-Tracker-Intel** and extract the ZIP. If it contains another ZIP, extract that too. The current app bundle is named `Camera Tracker.app`.
 
 ## Set up and track
@@ -42,8 +42,8 @@ The current build requires an **Intel Mac running macOS 14 or later**. The downl
 
 ## Tracking diagnostics
 
-Open the waveform button beside the camera controls to see tracking events in a
-separate window. **Copy Log** copies the latest 200 events. The log stays in
+Open the waveform button beside the camera controls to see VISCA, RTSP, and
+tracking events in a separate window. Connection events are logged with tracking off. **Copy Log** copies the latest 200 events. The log stays in
 memory and contains no video or camera addresses. The preview delay defaults to
 0.45 seconds. Adjust the estimate if your camera feed runs noticeably behind
 that. The tracker uses the preview alone when camera position feedback is absent
