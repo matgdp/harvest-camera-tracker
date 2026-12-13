@@ -99,7 +99,7 @@ struct CameraTrackerApp: App {
     var body: some Scene {
         Window(CameraSession.controlWindowTitle, id: "tracker") {
             TrackerView(session: .shared)
-                .frame(minWidth: 680, minHeight: 550)
+                .frame(minWidth: 440, minHeight: 430)
         }
         .defaultSize(width: 840, height: 660)
 
@@ -149,54 +149,9 @@ struct TrackerView: View {
     private var canMoveCamera: Bool { ptzEnabled && answering && feed.live }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(savedCameras) { profile in
-                            let selected = profile.id.uuidString == selectedCameraID
-                            Button {
-                                selectedCameraID = profile.id.uuidString
-                                if connectedProfileID != profile.id { connect(profile) }
-                            } label: {
-                                Label(profile.name,
-                                      systemImage: connectedProfileID == profile.id ? "video.fill" : "video")
-                                    .lineLimit(1)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(selected ? Color.accentColor : Color.secondary)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                            .help("Connect to \(profile.name) (\(profile.host))")
-                        }
-                        if savedCameras.isEmpty {
-                            Text("Add a camera to get started").foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .frame(height: 32)
-                Button("Add Camera…") { editingCamera = CameraProfile() }
-                Button("Reorder…") { reorderingCameras = true }.disabled(savedCameras.count < 2)
-                Button("Edit…") { editingCamera = selectedCamera }.disabled(selectedCamera == nil)
-                Button("Disconnect", action: disconnect).disabled(connectedProfileID == nil)
-                Button {
-                    openWindow(id: "tracking-diagnostics")
-                } label: {
-                    Label("Diagnostics", systemImage: "waveform.path")
-                        .labelStyle(.iconOnly)
-                }
-                .help("Open Tracking Diagnostics")
-            }
-            HStack(spacing: 20) {
-                Label(answering ? "VISCA TCP connected" : camera == nil ? "VISCA disconnected" : "Waiting for VISCA TCP",
-                      systemImage: answering ? "checkmark.circle" : "circle")
-                Text(feed.status)
-                if !feed.live && !feed.connecting, let selectedCamera,
-                   connectedProfileID == selectedCamera.id, let url = selectedCamera.streamURL {
-                    Button("Retry Video") { feed.start(url: url) }
-                }
-            }
-            .font(.callout)
-            .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            cameraControls
+            connectionStatus
 
             GeometryReader { proxy in
                 let width = min(proxy.size.width, proxy.size.height * 16 / 9)
@@ -226,58 +181,10 @@ struct TrackerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            HStack {
-                Button("Start Tracking") { follow(at: nil) }.keyboardShortcut(.defaultAction)
-                    .disabled(camera == nil || !feed.live)
-                Button("Stop") { session.stopMotion(); message = nil }
-                    .keyboardShortcut(.escape, modifiers: [])
-                    .disabled(!canMoveCamera && tracking == nil)
-                Picker("Framing", selection: $shot) {
-                    ForEach(ShotSize.allCases) { size in Text(size.name).tag(size) }
-                }
-                .frame(width: 165)
-                .onChange(of: shot) { _, size in
-                    if let camera { tracker.setSize(camera.id, size) }
-                }
-                Toggle("Auto zoom", isOn: $autoZoom)
-                    .disabled(!ptzEnabled)
-                    .onChange(of: autoZoom) { _, value in tracker.autoZoom = value }
-                Spacer()
-            }
-            HStack {
-                Toggle("Move camera", isOn: $ptzEnabled)
-                    .help("Turn off to test tracking without sending pan, tilt, or zoom commands.")
-                Spacer()
-                Text(message ?? trackingStatus).font(.callout).foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    Text("Manual").foregroundStyle(.secondary)
-                        .help("Hold an arrow key to pan or tilt. Release to stop.")
-                    move("Left", "arrow.left", -0.35, 0)
-                    move("Up", "arrow.up", 0, 0.35)
-                    move("Down", "arrow.down", 0, -0.35)
-                    move("Right", "arrow.right", 0.35, 0)
-                    zoom("Zoom out", "minus.magnifyingglass", -0.3)
-                    zoom("Zoom in", "plus.magnifyingglass", 0.3)
-                }
-                .disabled(!canMoveCamera)
-                Spacer()
-                Button(tracking?.reference == nil ? "Capture reference" : "Update reference") {
-                    guard let camera else { return }
-                    if !tracker.captureReference(camera.id) {
-                        message = "Wait for a clear view of the person."
-                    } else {
-                        message = nil
-                    }
-                }
-                .disabled(tracking?.phase != .following || tracking?.target?.appearance == nil)
-                .help("Keep the selected person’s current appearance for this tracking session")
-            }
-            .id(camera?.id)
+            trackingControls
+            manualControls.id(camera?.id)
         }
-        .padding(20)
+        .padding(16)
         .onAppear {
             migrateLegacyCamera()
             tracker.ptzEnabled = canMoveCamera
@@ -334,14 +241,238 @@ struct TrackerView: View {
         }
     }
 
-    private var trackingStatus: String {
+    private var cameraControls: some View {
+        HStack(spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    if savedCameras.isEmpty {
+                        Text("Add a camera to get started").foregroundStyle(.secondary)
+                    }
+                    ForEach(savedCameras) { profile in
+                        let selected = profile.id.uuidString == selectedCameraID
+                        Button {
+                            selectCamera(profile)
+                        } label: {
+                            Label(profile.name, systemImage: selected ? "video.fill" : "video")
+                                .lineLimit(1)
+                                .frame(maxWidth: 150)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(selected ? .blue : Color.secondary)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .help("Connect to \(profile.name) (\(profile.host))")
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+
+                Menu {
+                    ForEach(savedCameras) { profile in
+                        Button {
+                            selectCamera(profile)
+                        } label: {
+                            if profile.id.uuidString == selectedCameraID {
+                                Label(profile.name, systemImage: "checkmark")
+                            } else {
+                                Text(profile.name)
+                            }
+                        }
+                    }
+                } label: {
+                    Label(selectedCamera?.name ?? "Switch Camera", systemImage: "video")
+                        .lineLimit(1)
+                }
+                .help("Switch between saved cameras")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Menu {
+                Button("Add Camera…") { editingCamera = CameraProfile() }
+                Button("Reorder…") { reorderingCameras = true }.disabled(savedCameras.count < 2)
+                Button("Edit Selected Camera…") { editingCamera = selectedCamera }.disabled(selectedCamera == nil)
+                Divider()
+                Button("Disconnect", action: disconnect).disabled(connectedProfileID == nil)
+            } label: {
+                Label("Cameras", systemImage: "gearshape")
+            }
+            .fixedSize()
+            Button {
+                openWindow(id: "tracking-diagnostics")
+            } label: {
+                Label("Diagnostics", systemImage: "waveform.path").labelStyle(.iconOnly)
+            }
+            .help("Open Tracking Diagnostics")
+        }
+    }
+
+    private func selectCamera(_ profile: CameraProfile) {
+        selectedCameraID = profile.id.uuidString
+        if connectedProfileID != profile.id { connect(profile) }
+    }
+
+    private var connectionStatus: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                viscaStatus
+                videoStatus
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 4) {
+                viscaStatus
+                videoStatus
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+    }
+
+    private var viscaStatus: some View {
+        Label(answering ? "VISCA TCP connected" : camera == nil ? "VISCA disconnected" : "Waiting for VISCA TCP",
+              systemImage: answering ? "checkmark.circle" : "circle")
+    }
+
+    private var videoStatus: some View {
+        HStack {
+            Text(feed.status)
+            if !feed.live && !feed.connecting, let selectedCamera,
+               connectedProfileID == selectedCamera.id, let url = selectedCamera.streamURL {
+                Button("Retry Video") { feed.start(url: url) }.fixedSize()
+            }
+        }
+    }
+
+    private var trackingControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) {
+                    trackingActions
+                    framingControls
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 6) {
+                    trackingActions
+                    framingControls
+                }
+            }
+            HStack {
+                Toggle("Move camera", isOn: $ptzEnabled)
+                    .fixedSize()
+                    .help("Turn off to test tracking without sending pan, tilt, or zoom commands.")
+                if !trackingStatus.isEmpty {
+                    Spacer()
+                    Text(trackingStatus)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
+        }
+    }
+
+    private var trackingActions: some View {
+        HStack {
+            trackingControl
+            Button {
+                session.stopMotion()
+                message = nil
+            } label: {
+                Label("Stop", systemImage: "stop.fill")
+            }
+            .buttonStyle(.bordered)
+            .tint(.red)
+            .keyboardShortcut(.escape, modifiers: [])
+            .disabled(!canMoveCamera && tracking == nil)
+        }
+    }
+
+    private var framingControls: some View {
+        HStack {
+            Picker("Framing", selection: $shot) {
+                ForEach(ShotSize.allCases) { size in Text(size.name).tag(size) }
+            }
+            .frame(width: 165)
+            .onChange(of: shot) { _, size in
+                if let camera { tracker.setSize(camera.id, size) }
+            }
+            Toggle("Auto zoom", isOn: $autoZoom)
+                .disabled(!ptzEnabled)
+                .onChange(of: autoZoom) { _, value in tracker.autoZoom = value }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var manualControls: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                manualMovement
+                captureReference
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 6) {
+                manualMovement
+                captureReference
+            }
+        }
+    }
+
+    private var manualMovement: some View {
+        HStack(spacing: 6) {
+            Text("Manual").foregroundStyle(.secondary)
+                .help("Hold an arrow key to pan or tilt. Release to stop.")
+            move("Left", "arrow.left", -0.35, 0)
+            move("Up", "arrow.up", 0, 0.35)
+            move("Down", "arrow.down", 0, -0.35)
+            move("Right", "arrow.right", 0.35, 0)
+            zoom("Zoom out", "minus.magnifyingglass", -0.3)
+            zoom("Zoom in", "plus.magnifyingglass", 0.3)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .disabled(!canMoveCamera)
+    }
+
+    private var captureReference: some View {
+        Button(tracking?.reference == nil ? "Capture reference" : "Update reference") {
+            guard let camera else { return }
+            if !tracker.captureReference(camera.id) {
+                message = "Wait for a clear view of the person."
+            } else {
+                message = nil
+            }
+        }
+        .disabled(tracking?.phase != .following || tracking?.target?.appearance == nil)
+        .help("Keep the selected person’s current appearance for this tracking session")
+    }
+
+    @ViewBuilder
+    private var trackingControl: some View {
         switch tracking?.phase {
-        case .starting: return "Looking for a person"
+        case .starting:
+            Label("Acquiring…", systemImage: "scope").foregroundStyle(.blue)
         case .following:
-            if tracking?.reference != nil { return "Tracking · Reference captured" }
-            return tracking?.gallery.isEmpty == false ? "Tracking · Auto reference ready" : "Tracking"
-        case .searching: return "Looking for the selected person. Camera is holding."
-        case nil: return "Tracking off"
+            Label("Tracking", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        case .searching:
+            Label("Searching…", systemImage: "magnifyingglass").foregroundStyle(.orange)
+        case nil:
+            Button {
+                follow(at: nil)
+            } label: {
+                Label("Start Tracking", systemImage: "scope")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.blue)
+            .keyboardShortcut(.defaultAction)
+            .disabled(camera == nil || !feed.live)
+        }
+    }
+
+    private var trackingStatus: String {
+        if let message { return message }
+        switch tracking?.phase {
+        case .starting: return ""
+        case .following:
+            if tracking?.reference != nil { return "Reference captured" }
+            return tracking?.gallery.isEmpty == false ? "Auto reference ready" : ""
+        case .searching: return "Camera holding position."
+        case nil: return ""
         }
     }
 

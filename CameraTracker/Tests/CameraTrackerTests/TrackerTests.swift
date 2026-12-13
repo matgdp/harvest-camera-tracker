@@ -156,25 +156,48 @@ final class TrackingMotionTests: XCTestCase {
 
     func testSmallMovementsAndBriefExcursionsHoldTheShot() {
         var motion = TrackingMotion()
-        correct(&motion, pan: 0.14, tilt: -0.11, at: 0)
+        correct(&motion, pan: 0.10, tilt: -0.11, at: 0)
         correct(&motion, pan: 0.22, tilt: -0.16, at: 0.1)
-        correct(&motion, pan: 0.15, tilt: -0.11, at: 0.3)
+        correct(&motion, pan: 0.11, tilt: -0.11, at: 0.3)
         correct(&motion, pan: 0.22, tilt: -0.16, at: 0.5)
         XCTAssertTrue(motion.isStopped)
     }
 
     func testSustainedMovementRampsAndBrakesOnTheLatestFrame() {
         var motion = TrackingMotion()
-        correct(&motion, pan: 0.45, tilt: 0.30, at: 0)
-        correct(&motion, pan: 0.45, tilt: 0.30, at: 0.4)
+        correct(&motion, pan: 0.30, tilt: 0.30, at: 0)
+        correct(&motion, pan: 0.30, tilt: 0.30, at: 0.4)
         XCTAssertEqual(motion.pan, (1.0 / 24).squareRoot(), accuracy: 0.001)
-        correct(&motion, pan: 0.45, tilt: 0.30, at: 0.5)
-        correct(&motion, pan: 0.45, tilt: 0.30, at: 0.6)
+        correct(&motion, pan: 0.30, tilt: 0.30, at: 0.5)
+        correct(&motion, pan: 0.30, tilt: 0.30, at: 0.6)
         XCTAssertEqual(motion.pan, (3.0 / 24).squareRoot(), accuracy: 0.001)
         XCTAssertEqual(motion.tilt, (2.0 / 20).squareRoot(), accuracy: 0.001)
 
-        motion.correct(panError: 0.25, tiltError: 0.16, latestPanError: 0.08, latestTiltError: 0.06, at: 0.7)
+        motion.correct(panError: 0.25, tiltError: 0.16, latestPanError: 0.05, latestTiltError: 0.06, at: 0.7)
         XCTAssertTrue(motion.isStopped)
+    }
+
+    func testFastTravelStartsCorrectionSoonerThanOrdinaryDrift() {
+        var fast = TrackingMotion()
+        var slow = TrackingMotion()
+        for time in [0.0, 0.12] {
+            fast.correct(panError: 0.10, tiltError: 0, latestPanError: 0.14, latestTiltError: 0,
+                         panVelocity: 0.6, at: time)
+            correct(&slow, pan: 0.14, at: time)
+        }
+        XCTAssertGreaterThan(fast.pan, 0)
+        XCTAssertTrue(slow.isStopped)
+        fast.correct(panError: 0.20, tiltError: 0, latestPanError: 0.03, latestTiltError: 0,
+                     panVelocity: -0.6, at: 0.24)
+        XCTAssertTrue(fast.isStopped)
+    }
+
+    func testSubjectNearEdgeRampsBeyondOrdinaryPanSpeed() {
+        var motion = TrackingMotion()
+        for frame in 0...7 {
+            correct(&motion, pan: -0.44, at: Double(frame) * 0.1)
+        }
+        XCTAssertEqual(motion.pan, -(6.0 / 24).squareRoot(), accuracy: 0.001)
     }
 
     func testDirectionChangeWaitsForTheCameraToSettleBeforeReversing() {
@@ -194,6 +217,39 @@ final class TrackingMotionTests: XCTestCase {
         XCTAssertFalse(TrackingMotion.canKeepSubject(gap: 1, confirmedAppearance: false, distance: nil))
         XCTAssertFalse(TrackingMotion.canKeepSubject(gap: 0.2, confirmedAppearance: false, distance: 0.9))
         XCTAssertTrue(TrackingMotion.canKeepSubject(gap: 1, confirmedAppearance: true, distance: 0.25))
+    }
+}
+
+final class SubjectMotionTests: XCTestCase {
+    func testPredictionKeepsFastSubjectWithinMatchingRange() {
+        let start = CGPoint(x: 0.30, y: 0.5)
+        let recent = CGPoint(x: 0.42, y: 0.5)
+        let next = CGPoint(x: 0.56, y: 0.5)
+        var motion = SubjectMotion()
+        motion.observe(recent, relativeTo: start, elapsed: 0.15)
+        let predicted = motion.predict(from: recent, elapsed: 0.17)
+
+        let model = IdentityMatch.Model(own: nil, others: nil)
+        XCTAssertEqual(IdentityMatch.choose([.init(position: abs(next.x - recent.x), appearance: nil)],
+                                            reach: 0.10, gone: 0.17, model: model), .wait)
+        XCTAssertEqual(IdentityMatch.choose([.init(position: abs(next.x - predicted.x), appearance: nil)],
+                                            reach: 0.10, gone: 0.17, model: model), .take(0, sure: false))
+    }
+
+    func testPredictionIsBoundedAndAdaptsToReversalAndStop() {
+        let first = CGPoint(x: 0.20, y: 0.20)
+        let second = CGPoint(x: 0.40, y: 0.40)
+        var motion = SubjectMotion()
+        motion.observe(second, relativeTo: first, elapsed: 0.10)
+        let predicted = motion.predict(from: second, elapsed: 0.40)
+        XCTAssertEqual(predicted.x, second.x + 0.16, accuracy: 0.001)
+        XCTAssertEqual(predicted.y, second.y + 0.10, accuracy: 0.001)
+        XCTAssertEqual(motion.predict(from: second, elapsed: 0.5), second)
+
+        motion.observe(first, relativeTo: second, elapsed: 0.10)
+        XCTAssertLessThan(motion.predict(from: first, elapsed: 0.12).x, first.x)
+        motion.observe(first, relativeTo: first, elapsed: 0.10)
+        XCTAssertEqual(motion.predict(from: first, elapsed: 0.12), first)
     }
 }
 

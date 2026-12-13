@@ -26,7 +26,38 @@ struct ShotReframe {
     }
 }
 
-/// Low VISCA speed steps for following someone without chasing small movements.
+/// Estimates the subject's movement in frame widths and heights per second.
+struct SubjectMotion {
+    private(set) var horizontalSpeed = 0.0
+    private var verticalSpeed = 0.0
+
+    mutating func observe(_ point: CGPoint, relativeTo previous: CGPoint, elapsed: TimeInterval) {
+        guard (0.035...0.45).contains(elapsed) else {
+            self = SubjectMotion()
+            return
+        }
+        horizontalSpeed = Self.updateSpeed(horizontalSpeed, with: (point.x - previous.x) / elapsed)
+        verticalSpeed = Self.updateSpeed(verticalSpeed, with: (point.y - previous.y) / elapsed)
+    }
+
+    func predict(from point: CGPoint, elapsed: TimeInterval) -> CGPoint {
+        guard (0...0.45).contains(elapsed) else { return point }
+        func offset(_ speed: Double, limit: Double) -> Double {
+            min(limit, max(-limit, speed * min(elapsed, 0.25)))
+        }
+        return CGPoint(x: point.x + offset(horizontalSpeed, limit: 0.16),
+                       y: point.y + offset(verticalSpeed, limit: 0.10))
+    }
+
+    private static func updateSpeed(_ previous: Double, with measured: Double) -> Double {
+        guard abs(measured) >= 0.12 else { return 0 }
+        let bounded = min(1.25, max(-1.25, measured))
+        let weight = previous * bounded <= 0 ? 1.0 : 0.55
+        return previous + (bounded - previous) * weight
+    }
+}
+
+/// Ramp VISCA speed in steps and brake when the subject returns near center.
 struct TrackingMotion {
     static let observationLifetime: TimeInterval = 0.6
 
@@ -39,9 +70,16 @@ struct TrackingMotion {
     var isStopped: Bool { panAxis.step == 0 && tiltAxis.step == 0 }
 
     mutating func correct(panError: Double, tiltError: Double, latestPanError: Double, latestTiltError: Double,
+                          panVelocity: Double = 0,
                           at time: TimeInterval) {
-        panAxis.correct(error: panError, latest: latestPanError, start: 0.17, stop: 0.11, limit: 3, at: time)
-        tiltAxis.correct(error: tiltError, latest: latestTiltError, start: 0.14, stop: 0.09, limit: 2, at: time)
+        let fastTravel = abs(panVelocity) >= 0.35 && panVelocity * latestPanError > 0
+        let nearEdge = abs(latestPanError) >= 0.33 && abs(panError) >= 0.24
+        let urgent = fastTravel || nearEdge
+        panAxis.correct(error: panError, latest: latestPanError, start: urgent ? 0.075 : 0.12,
+                        stop: 0.07, limit: urgent ? 6 : 3, confirmAfter: urgent ? 0.10 : 0.30,
+                        stepWidth: urgent ? 0.055 : 0.09, at: time)
+        tiltAxis.correct(error: tiltError, latest: latestTiltError, start: 0.14, stop: 0.09,
+                         limit: 2, confirmAfter: 0.30, stepWidth: 0.09, at: time)
     }
 
     static func canKeepSubject(gap: TimeInterval, confirmedAppearance: Bool, distance: Double?) -> Bool {
@@ -56,7 +94,7 @@ struct TrackingMotion {
         private var settledAfter: TimeInterval = 0
 
         mutating func correct(error: Double, latest: Double, start: Double, stop: Double, limit: Int,
-                              at time: TimeInterval) {
+                              confirmAfter: TimeInterval, stepWidth: Double, at time: TimeInterval) {
             let direction = error < 0 ? -1 : 1
             // Brake on the closer measurement even while the smoothed position catches up.
             let magnitude = min(abs(error), latest * Double(direction))
@@ -77,11 +115,11 @@ struct TrackingMotion {
                     outsideDirection = direction
                     return
                 }
-                guard let outsideSince, time - outsideSince >= 0.3 else { return }
+                guard let outsideSince, time - outsideSince >= confirmAfter else { return }
                 self.outsideSince = nil
             }
 
-            let target = min(limit, 1 + Int(min(magnitude - stop, 1) / 0.09))
+            let target = min(limit, 1 + Int(min(magnitude - stop, 1) / stepWidth))
             step = direction * min(abs(step) + 1, target)
         }
     }

@@ -112,6 +112,8 @@ final class AutoTracker: ObservableObject {
         var pick: CGPoint?
         var framingPoint: CGPoint?
         var lastFrameAt: TimeInterval?
+        var subjectMotion = SubjectMotion()
+        var lastDriveAt: TimeInterval?
         var positionFeedback = CameraMotionFeedback()
         var positionReadPending = false
         var usingPositionFeedback: Bool?
@@ -154,6 +156,7 @@ final class AutoTracker: ObservableObject {
             for id in Array(sessions.keys) {
                 ptz.cancelTrackingMotion(camera: id)
                 sessions[id]?.motion = TrackingMotion()
+                sessions[id]?.subjectMotion = SubjectMotion()
                 sessions[id]?.readyAfter = .distantPast
                 sessions[id]?.zoomWrongSince = nil
                 sessions[id]?.shotReframe = nil
@@ -381,13 +384,21 @@ final class AutoTracker: ObservableObject {
         if let reference = s.reference { appearances.append(reference) }
         let lastImageTime = s.lastFrameAt.map { $0 - previewDelay }
         let imageTime = frameAt - previewDelay
-        let projectedCenter = lastImageTime.flatMap {
+        let elapsed = s.lastFrameAt.map { frameAt - $0 } ?? 0
+        let compensatedCenter = lastImageTime.flatMap {
             s.positionFeedback.project(last.box.center, from: $0, to: imageTime)
-        } ?? last.box.center
-        let priorBox = last.box.offsetBy(dx: projectedCenter.x - last.box.midX,
-                                         dy: projectedCenter.y - last.box.midY)
+        }
+        let projectedCenter = compensatedCenter ?? last.box.center
+        // The frame may have been captured while the camera was still moving. Learn velocity
+        // from those frames only when we can remove the measured camera motion.
+        let recentDrive = s.lastDriveAt.map { imageTime < $0 + 0.25 } ?? false
+        let canEstimateMotion = !ptzEnabled || compensatedCenter != nil || !recentDrive
+        if !canEstimateMotion { s.subjectMotion = SubjectMotion() }
+        let expectedCenter = s.subjectMotion.predict(from: projectedCenter, elapsed: elapsed)
+        let priorBox = last.box.offsetBy(dx: expectedCenter.x - last.box.midX,
+                                         dy: expectedCenter.y - last.box.midY)
         let candidates = people.map { p in
-            IdentityMatch.Candidate(position: dist(p.box.center, projectedCenter),
+            IdentityMatch.Candidate(position: dist(p.box.center, expectedCenter),
                                     appearance: p.appearance?.distance(to: appearances))
         }
         // After a gap, use appearance across the whole frame, with the camera stationary.
@@ -407,6 +418,7 @@ final class AutoTracker: ObservableObject {
                 s.phase = .searching
             }
             s.motion = TrackingMotion()
+            s.subjectMotion = SubjectMotion()
             s.zoomWrongSince = nil
             s.aloneSince = nil
             sessions[id] = s
@@ -414,6 +426,13 @@ final class AutoTracker: ObservableObject {
         }
 
         var choice = IdentityMatch.choose(candidates, reach: reach, gone: gone, model: model)
+        if choice == .wait, expectedCenter != projectedCenter {
+            var lastPositionCandidates = candidates
+            for i in people.indices {
+                lastPositionCandidates[i].position = dist(people[i].box.center, projectedCenter)
+            }
+            choice = IdentityMatch.choose(lastPositionCandidates, reach: reach, gone: gone, model: model)
+        }
         if case let .take(i, sure) = choice,
            !TrackingMotion.canKeepSubject(gap: gone, confirmedAppearance: sure, distance: candidates[i].appearance) {
             choice = .wait
@@ -428,6 +447,9 @@ final class AutoTracker: ObservableObject {
         if case let .take(i, sure) = choice {
             let next = people[i]
             learn(&s, next, candidates, i, sure: sure, reach: reach, gone: gone, now: now)
+            if canEstimateMotion {
+                s.subjectMotion.observe(next.box.center, relativeTo: projectedCenter, elapsed: elapsed)
+            }
             s.target = next
             s.lastSeen = now
             s.phase = .following
@@ -445,6 +467,7 @@ final class AutoTracker: ObservableObject {
                                               : "Subject match uncertain. Holding the shot.")
             ptz.cancelTrackingMotion(camera: id)
             s.motion = TrackingMotion()
+            s.subjectMotion = SubjectMotion()
             s.zoomWrongSince = nil
             s.aloneSince = nil
             s.phase = .searching
@@ -495,6 +518,7 @@ final class AutoTracker: ObservableObject {
                 if let zoom, zoom < 0 || safeToTighten {
                     s.shotReframe = reframe
                     s.motion = TrackingMotion()
+                    s.subjectMotion = SubjectMotion()
                     s.readyAfter = now.addingTimeInterval(1.0)
                     s.zoomReadyAfter = now.addingTimeInterval(2)
                     ptz.trackDrive(pan: 0, tilt: 0, until: motionDeadline, camera: s.camera)
@@ -508,7 +532,8 @@ final class AutoTracker: ObservableObject {
         let wasStopped = s.motion.isStopped
         s.motion.correct(panError: point.x - 0.5, tiltError: s.size.eyeLine - point.y,
                          latestPanError: latest.x - 0.5, latestTiltError: s.size.eyeLine - latest.y,
-                         at: uptime)
+                         panVelocity: s.subjectMotion.horizontalSpeed, at: uptime)
+        if !s.motion.isStopped { s.lastDriveAt = uptime }
         if wasStopped != s.motion.isStopped {
             diagnostics.record(s.motion.isStopped ? "Pan and tilt settled." : "Pan or tilt correction started.")
         }
@@ -526,6 +551,7 @@ final class AutoTracker: ObservableObject {
         s.zoomWrongSince = nil
         s.zoomReadyAfter = now.addingTimeInterval(3)
         s.readyAfter = now.addingTimeInterval(1.2)
+        s.subjectMotion = SubjectMotion()
         ptz.trackPulse(zoom: target > measured ? 0.15 : -0.15, duration: 0.15, camera: s.camera)
     }
 
@@ -543,6 +569,7 @@ final class AutoTracker: ObservableObject {
             diagnostics.record("Video or detection paused. Holding the shot.")
             session.phase = .searching
             session.motion = TrackingMotion()
+            session.subjectMotion = SubjectMotion()
             session.zoomWrongSince = nil
             session.aloneSince = nil
             sessions[id] = session
