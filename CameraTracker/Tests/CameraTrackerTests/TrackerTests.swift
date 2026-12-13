@@ -5,6 +5,20 @@ import XCTest
 
 /// Telling people apart: which person in a new frame is the one being followed.
 final class IdentityMatchTests: XCTestCase {
+    func testBriefRecoveryRequiresStrongAppearanceAndUnambiguousOverlap() {
+        let previous = CGRect(x: 0.3, y: 0.3, width: 0.15, height: 0.4)
+        let close = previous.offsetBy(dx: 0.02, dy: 0)
+        let candidate = IdentityMatch.Candidate(position: 0.02, appearance: 0.2)
+        let model = IdentityMatch.Model(own: nil, others: nil)
+        XCTAssertEqual(IdentityMatch.briefRecovery([candidate], boxes: [close],
+                                                   previous: previous, elapsed: 0.2, model: model), 0)
+        XCTAssertNil(IdentityMatch.briefRecovery([candidate], boxes: [close],
+                                                 previous: previous, elapsed: 0.5, model: model))
+        let other = IdentityMatch.Candidate(position: 0.03, appearance: 0.5)
+        XCTAssertNil(IdentityMatch.briefRecovery([candidate, other], boxes: [close, previous],
+                                                 previous: previous, elapsed: 0.2, model: model))
+    }
+
     typealias C = IdentityMatch.Candidate
     let learned = IdentityMatch.Model(own: 0.2, others: 0.9)
 
@@ -158,7 +172,7 @@ final class TrackingMotionTests: XCTestCase {
         var motion = TrackingMotion()
         correct(&motion, pan: 0.10, tilt: -0.11, at: 0)
         correct(&motion, pan: 0.22, tilt: -0.16, at: 0.1)
-        correct(&motion, pan: 0.11, tilt: -0.11, at: 0.3)
+        correct(&motion, pan: 0.105, tilt: -0.11, at: 0.3)
         correct(&motion, pan: 0.22, tilt: -0.16, at: 0.5)
         XCTAssertTrue(motion.isStopped)
     }
@@ -174,6 +188,16 @@ final class TrackingMotionTests: XCTestCase {
         XCTAssertEqual(motion.tilt, (2.0 / 20).squareRoot(), accuracy: 0.001)
 
         motion.correct(panError: 0.25, tiltError: 0.16, latestPanError: 0.05, latestTiltError: 0.06, at: 0.7)
+        XCTAssertTrue(motion.isStopped)
+    }
+
+    func testOrdinaryPanBeginsAfterTwoConsistentObservations() {
+        var motion = TrackingMotion()
+        correct(&motion, pan: 0.15, at: 0)
+        XCTAssertTrue(motion.isStopped)
+        correct(&motion, pan: 0.15, at: 0.2)
+        XCTAssertGreaterThan(motion.pan, 0)
+        correct(&motion, pan: 0.04, at: 0.3)
         XCTAssertTrue(motion.isStopped)
     }
 
@@ -254,6 +278,25 @@ final class SubjectMotionTests: XCTestCase {
 }
 
 final class CameraMotionFeedbackTests: XCTestCase {
+    func testCompensationSurvivesALateReplyAndFadesWhenRepliesStop() {
+        var compensation = SteeringCompensation()
+        let point = CGPoint(x: 0.65, y: 0.5)
+        compensation.update(CGPoint(x: -0.2, y: 0), at: 1)
+        let corrected = compensation.apply(to: point)
+        XCTAssertLessThan(corrected.x, point.x)
+
+        compensation.update(nil, at: 1.15)
+        XCTAssertEqual(compensation.apply(to: point), corrected)
+        compensation.update(nil, at: 1.30)
+        let fading = compensation.apply(to: point)
+        XCTAssertGreaterThan(fading.x, corrected.x)
+        XCTAssertLessThan(fading.x, point.x)
+
+        for i in 1...6 { compensation.update(nil, at: 1.30 + Double(i) * 0.1) }
+        XCTAssertEqual(compensation.apply(to: point), point)
+        XCTAssertFalse(compensation.isAvailable)
+    }
+
     func testMeasuredPanAndTiltMoveAStationarySubjectInTheOppositeImageDirections() throws {
         var feedback = CameraMotionFeedback()
         feedback.record(.init(time: 1, pan: 0, tilt: 0, horizontalFOV: 58))

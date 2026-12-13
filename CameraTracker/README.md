@@ -40,7 +40,7 @@ The current build requires an **Intel Mac running macOS 14 or later**. The downl
    app keeps looking for a clear match. Click someone in the video to switch
    subjects. Appearance samples stay in memory for the tracking session.
 
-## Tracking diagnostics
+## Camera diagnostics
 
 Open the waveform button beside the camera controls to see VISCA, RTSP, and
 tracking events in a separate window. Connection events are logged with tracking off. **Copy Log** copies the latest 200 events. The log stays in

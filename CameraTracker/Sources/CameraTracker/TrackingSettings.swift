@@ -72,14 +72,14 @@ struct TrackingMotion {
     mutating func correct(panError: Double, tiltError: Double, latestPanError: Double, latestTiltError: Double,
                           panVelocity: Double = 0,
                           at time: TimeInterval) {
-        let fastTravel = abs(panVelocity) >= 0.35 && panVelocity * latestPanError > 0
+        let fastTravel = abs(panVelocity) >= 0.24 && panVelocity * latestPanError > 0
         let nearEdge = abs(latestPanError) >= 0.33 && abs(panError) >= 0.24
         let urgent = fastTravel || nearEdge
-        panAxis.correct(error: panError, latest: latestPanError, start: urgent ? 0.075 : 0.12,
-                        stop: 0.07, limit: urgent ? 6 : 3, confirmAfter: urgent ? 0.10 : 0.30,
-                        stepWidth: urgent ? 0.055 : 0.09, at: time)
+        panAxis.correct(error: panError, latest: latestPanError, start: urgent ? 0.07 : 0.11,
+                        stop: 0.06, limit: urgent ? 6 : 3, confirmAfter: urgent ? 0.08 : 0.19,
+                        stepWidth: urgent ? 0.055 : 0.09, speedBias: fastTravel ? 0.045 : 0, at: time)
         tiltAxis.correct(error: tiltError, latest: latestTiltError, start: 0.14, stop: 0.09,
-                         limit: 2, confirmAfter: 0.30, stepWidth: 0.09, at: time)
+                         limit: 2, confirmAfter: 0.24, stepWidth: 0.09, speedBias: 0, at: time)
     }
 
     static func canKeepSubject(gap: TimeInterval, confirmedAppearance: Bool, distance: Double?) -> Bool {
@@ -94,7 +94,7 @@ struct TrackingMotion {
         private var settledAfter: TimeInterval = 0
 
         mutating func correct(error: Double, latest: Double, start: Double, stop: Double, limit: Int,
-                              confirmAfter: TimeInterval, stepWidth: Double, at time: TimeInterval) {
+                              confirmAfter: TimeInterval, stepWidth: Double, speedBias: Double, at time: TimeInterval) {
             let direction = error < 0 ? -1 : 1
             // Brake on the closer measurement even while the smoothed position catches up.
             let magnitude = min(abs(error), latest * Double(direction))
@@ -119,7 +119,7 @@ struct TrackingMotion {
                 self.outsideSince = nil
             }
 
-            let target = min(limit, 1 + Int(min(magnitude - stop, 1) / stepWidth))
+            let target = min(limit, 1 + Int(min(magnitude - stop + speedBias, 1) / stepWidth))
             step = direction * min(abs(step) + 1, target)
         }
     }

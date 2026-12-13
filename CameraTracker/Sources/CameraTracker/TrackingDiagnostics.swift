@@ -38,13 +38,13 @@ struct TrackingDiagnosticsView: View {
             Text("Delay from the camera to the preview. Position feedback uses this estimate to align camera motion with the video.")
                 .foregroundStyle(.secondary)
             if diagnostics.entries.isEmpty {
-                ContentUnavailableView("No Tracking Events", systemImage: "waveform.path",
-                                       description: Text("Start tracking to see camera feedback and subject changes."))
+                ContentUnavailableView("No Camera Events", systemImage: "waveform.path",
+                                       description: Text("Connect a camera to see connection, camera feedback, and tracking events."))
             } else {
                 List(diagnostics.entries.reversed()) { entry in
                     Text(entry.line).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                 }
-                .accessibilityLabel("Tracking events, newest first")
+                .accessibilityLabel("Camera events, newest first")
             }
             HStack {
                 Text("Last 200 events · Kept in memory").foregroundStyle(.secondary)

@@ -103,7 +103,7 @@ struct CameraTrackerApp: App {
         }
         .defaultSize(width: 840, height: 660)
 
-        Window("Tracking Diagnostics", id: "tracking-diagnostics") {
+        Window("Camera Diagnostics", id: "tracking-diagnostics") {
             let tracker = CameraSession.shared.tracker
             TrackingDiagnosticsView(diagnostics: tracker.diagnostics, tracker: tracker)
         }
@@ -317,7 +317,7 @@ struct TrackerView: View {
             } label: {
                 Label("Diagnostics", systemImage: "waveform.path").labelStyle(.iconOnly)
             }
-            .help("Open Tracking Diagnostics")
+            .help("Open Camera Diagnostics")
         }
     }
 

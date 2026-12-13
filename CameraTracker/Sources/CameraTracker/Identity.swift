@@ -117,6 +117,15 @@ enum IdentityMatch {
         return index
     }
 
+    /// Resume quickly after one uncertain frame if both location and appearance still agree.
+    static func briefRecovery(_ people: [Candidate], boxes: [CGRect], previous: CGRect,
+                              elapsed: TimeInterval, model: Model) -> Int? {
+        guard elapsed <= 0.35,
+              let index = clearAppearanceMatch(people, model: model),
+              index == continuingBody(previous: previous, boxes: boxes) else { return nil }
+        return index
+    }
+
     static func clearAppearanceMatch(_ people: [Candidate], model: Model) -> Int? {
         let known = people.indices.compactMap { index in
             people[index].appearance.map { (index: index, distance: $0) }

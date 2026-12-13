@@ -49,3 +49,28 @@ struct CameraMotionFeedback {
                     horizontalFOV: a.horizontalFOV + (b.horizontalFOV - a.horizontalFOV) * fraction)
     }
 }
+
+/// Smooths the change in steering error when a camera position reply arrives late.
+struct SteeringCompensation {
+    private(set) var offset = CGPoint.zero
+    private var lastSampleAt: TimeInterval?
+
+    mutating func update(_ measuredOffset: CGPoint?, at time: TimeInterval) {
+        if let measuredOffset {
+            let weight = lastSampleAt == nil ? 0.35 : 0.55
+            offset.x += (min(0.20, max(-0.20, measuredOffset.x)) - offset.x) * weight
+            offset.y += (min(0.14, max(-0.14, measuredOffset.y)) - offset.y) * weight
+            lastSampleAt = time
+        } else if let lastSampleAt, time - lastSampleAt >= 0.24 {
+            offset.x *= 0.5
+            offset.y *= 0.5
+            if abs(offset.x) + abs(offset.y) < 0.005 { self = SteeringCompensation() }
+        }
+    }
+
+    var isAvailable: Bool { lastSampleAt != nil }
+
+    func apply(to point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x + offset.x, y: point.y + offset.y)
+    }
+}

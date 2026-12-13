@@ -117,6 +117,7 @@ final class AutoTracker: ObservableObject {
         var positionFeedback = CameraMotionFeedback()
         var positionReadPending = false
         var usingPositionFeedback: Bool?
+        var steeringCompensation = SteeringCompensation()
         var lastSeen = Date()
         var started = Date()
         var readyAfter = Date.distantPast
@@ -162,6 +163,7 @@ final class AutoTracker: ObservableObject {
                 sessions[id]?.shotReframe = nil
                 sessions[id]?.positionFeedback = CameraMotionFeedback()
                 sessions[id]?.usingPositionFeedback = nil
+                sessions[id]?.steeringCompensation = SteeringCompensation()
             }
         }
     }
@@ -395,8 +397,10 @@ final class AutoTracker: ObservableObject {
         let canEstimateMotion = !ptzEnabled || compensatedCenter != nil || !recentDrive
         if !canEstimateMotion { s.subjectMotion = SubjectMotion() }
         let expectedCenter = s.subjectMotion.predict(from: projectedCenter, elapsed: elapsed)
-        let priorBox = last.box.offsetBy(dx: expectedCenter.x - last.box.midX,
-                                         dy: expectedCenter.y - last.box.midY)
+        let projectedBox = last.box.offsetBy(dx: projectedCenter.x - last.box.midX,
+                                              dy: projectedCenter.y - last.box.midY)
+        let priorBox = projectedBox.offsetBy(dx: expectedCenter.x - projectedCenter.x,
+                                             dy: expectedCenter.y - projectedCenter.y)
         let candidates = people.map { p in
             IdentityMatch.Candidate(position: dist(p.box.center, expectedCenter),
                                     appearance: p.appearance?.distance(to: appearances))
@@ -407,17 +411,24 @@ final class AutoTracker: ObservableObject {
                 ptz.cancelTrackingMotion(camera: id)
                 diagnostics.record("Tracking image gap. Holding the shot.")
             }
-            if let i = s.recovery.observe(candidates, centers: people.map { $0.box.center }, reach: reach, model: model) {
+            s.steeringCompensation = SteeringCompensation()
+            let briefMatch = IdentityMatch.briefRecovery(candidates, boxes: people.map(\.box),
+                                                         previous: projectedBox, elapsed: elapsed, model: model)
+            if let i = briefMatch ?? s.recovery.observe(candidates, centers: people.map { $0.box.center },
+                                                        reach: reach, model: model) {
+                s.recovery = IdentityMatch.Recovery()
                 s.target = people[i]
                 s.framingPoint = people[i].steeringPoint
                 s.lastFrameAt = frameAt
                 diagnostics.record("Subject reacquired by appearance.")
                 s.lastSeen = now
                 s.phase = .following
+                s.motion = TrackingMotion()
+                steer(&s, people[i], now: now, imageTime: imageTime, motionDeadline: motionDeadline)
             } else {
                 s.phase = .searching
+                s.motion = TrackingMotion()
             }
-            s.motion = TrackingMotion()
             s.subjectMotion = SubjectMotion()
             s.zoomWrongSince = nil
             s.aloneSince = nil
@@ -441,7 +452,8 @@ final class AutoTracker: ObservableObject {
             choice = .take(i, sure: true)
         }
         if choice == .wait, s.phase == .following, gone < TrackingMotion.observationLifetime,
-           let i = IdentityMatch.continuingBody(previous: priorBox, boxes: people.map(\.box)) {
+           let i = IdentityMatch.continuingBody(previous: priorBox, boxes: people.map(\.box))
+                ?? IdentityMatch.continuingBody(previous: projectedBox, boxes: people.map(\.box)) {
             choice = .take(i, sure: false)
         }
         if case let .take(i, sure) = choice {
@@ -459,7 +471,8 @@ final class AutoTracker: ObservableObject {
                 s.positionFeedback.project(smoothed, from: $0, to: imageTime)
             } ?? smoothed
             s.lastFrameAt = frameAt
-            s.framingPoint = CGPoint(x: previous.x + (point.x - previous.x) * 0.65,
+            let panWeight = abs(s.subjectMotion.horizontalSpeed) >= 0.24 ? 0.85 : 0.65
+            s.framingPoint = CGPoint(x: previous.x + (point.x - previous.x) * panWeight,
                                      y: previous.y + (point.y - previous.y) * 0.60)
             steer(&s, next, now: now, imageTime: imageTime, motionDeadline: motionDeadline)
         } else {
@@ -499,15 +512,19 @@ final class AutoTracker: ObservableObject {
     private func steer(_ s: inout Session, _ person: TrackedPerson, now: Date, imageTime: TimeInterval, motionDeadline: DispatchTime) {
         guard ptzEnabled, let observed = s.framingPoint else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
-        let corrected = s.positionFeedback.project(observed, from: imageTime, to: uptime)
-        if s.usingPositionFeedback != (corrected != nil) {
-            s.usingPositionFeedback = corrected != nil
-            diagnostics.record(corrected != nil ? "Position feedback aligned to preview."
-                                                       : "Position feedback unavailable. Using preview alone.")
+        let previewPoint = person.steeringPoint
+        let measuredOffset = s.positionFeedback.project(previewPoint, from: imageTime, to: uptime).map {
+            CGPoint(x: $0.x - previewPoint.x, y: $0.y - previewPoint.y)
         }
-        let point = corrected ?? observed
-        let latest = s.positionFeedback.project(person.steeringPoint, from: imageTime, to: uptime)
-            ?? person.steeringPoint
+        s.steeringCompensation.update(measuredOffset, at: uptime)
+        let usingFeedback = s.steeringCompensation.isAvailable
+        if s.usingPositionFeedback != usingFeedback {
+            s.usingPositionFeedback = usingFeedback
+            diagnostics.record(usingFeedback ? "Position feedback aligned to preview."
+                                             : "Position feedback unavailable. Using preview alone.")
+        }
+        let point = s.steeringCompensation.apply(to: observed)
+        let latest = s.steeringCompensation.apply(to: previewPoint)
         if var reframe = s.shotReframe {
             if now >= reframe.expires {
                 s.shotReframe = nil
