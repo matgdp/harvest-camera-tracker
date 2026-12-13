@@ -6,7 +6,7 @@ Automatic person tracking and PTZ camera control for Harvest Community Church li
 
 The current build requires an **Intel Mac running macOS 14 or later**. The download is an Intel-only, ad hoc signed test build.
 
-1. Sign in to GitHub and open the [Intel build](https://github.com/matgdp/harvest-camera-tracker/actions/runs/47678385319).
+1. Sign in to GitHub and open the [Intel build](https://github.com/matgdp/harvest-camera-tracker/actions/runs/49136693999).
 2. Under **Artifacts**, download **Camera-Tracker-Intel** and extract the ZIP. If it contains another ZIP, extract that too. The current app bundle is named `Camera Tracker.app`.
 
 ## Set up and track
@@ -25,8 +25,8 @@ The current build requires an **Intel Mac running macOS 14 or later**. The downl
    nearest the center. The control shows **Acquiring**, **Tracking**, or
    **Searching**. The camera pans to keep the subject horizontally centered and
    ramps up speed when the subject moves quickly toward the edge. Changing
-   **Framing** adjusts both zoom and
-   tilt when the subject's size can be measured. **Auto zoom** controls whether the
+   **Framing** adjusts zoom and tilt when the subject's size can be measured.
+   **Auto zoom** controls whether the
    app maintains that size as the subject moves.
    Turn off **Move camera** to test tracking with the video and tracking box alone.
    Auto zoom starts off. Hold an arrow key to pan or tilt manually and release it
