@@ -5,6 +5,23 @@ import XCTest
 
 /// Telling people apart: which person in a new frame is the one being followed.
 final class IdentityMatchTests: XCTestCase {
+    func testUpperBodyContinuesMidGroundSubjectWhenForegroundOverlaps() {
+        let previous = IdentityMatch.UpperBody(center: CGPoint(x: 0.50, y: 0.39), height: 0.06)
+        let foreground = IdentityMatch.UpperBody(center: CGPoint(x: 0.51, y: 0.39), height: 0.14)
+        let background = IdentityMatch.UpperBody(center: CGPoint(x: 0.50, y: 0.38), height: 0.025)
+        let subject = IdentityMatch.UpperBody(center: CGPoint(x: 0.55, y: 0.38), height: 0.055)
+        XCTAssertEqual(IdentityMatch.continuingUpperBody(previous: previous,
+                                                        bodies: [foreground, background, subject], elapsed: 0.16), 2)
+    }
+
+    func testUpperBodyCannotResumeAmbiguousOrStaleMatch() {
+        let previous = IdentityMatch.UpperBody(center: CGPoint(x: 0.50, y: 0.39), height: 0.06)
+        let nearby = IdentityMatch.UpperBody(center: CGPoint(x: 0.54, y: 0.40), height: 0.05)
+        XCTAssertNil(IdentityMatch.continuingUpperBody(previous: previous, bodies: [previous, nearby], elapsed: 0.16))
+        XCTAssertNil(IdentityMatch.continuingUpperBody(previous: previous, bodies: [previous], elapsed: 0.8))
+        XCTAssertNil(IdentityMatch.continuingUpperBody(previous: previous, bodies: [nil], elapsed: 0.16))
+    }
+
     func testBriefRecoveryRequiresStrongAppearanceAndUnambiguousOverlap() {
         let previous = CGRect(x: 0.3, y: 0.3, width: 0.15, height: 0.4)
         let close = previous.offsetBy(dx: 0.02, dy: 0)

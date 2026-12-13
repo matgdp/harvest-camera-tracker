@@ -34,8 +34,9 @@ The current build requires an **Intel Mac running macOS 14 or later**. The downl
    Auto zoom starts off. Hold an arrow key to pan or tilt manually and release it
    to stop. Manual movement takes over from tracking. **Stop** or Escape stops
    tracking and manual motion.
-4. The app takes additional appearance samples every few seconds when it has a
-   confident match. **Capture reference** pins a sample until you replace it or
+4. The app uses visible head and shoulder landmarks to keep a nearby subject
+   matched when foreground objects obscure the lower body. It takes additional
+   appearance samples every few seconds when it has a confident match. **Capture reference** pins a sample until you replace it or
    stop tracking. If the subject disappears, the camera holds the shot and the
    app keeps looking for a clear match. Click someone in the video to switch
    subjects. Appearance samples stay in memory for the tracking session.

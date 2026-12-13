@@ -103,6 +103,25 @@ enum IdentityMatch {
         return .take(nearest, sure: false)
     }
 
+    struct UpperBody {
+        var center: CGPoint
+        /// Vertical separation between the eyes and shoulders, in frame coordinates.
+        var height: Double
+    }
+
+    /// Nearby pose continuity is useful when foreground objects hide the rest of the body.
+    static func continuingUpperBody(previous: UpperBody, bodies: [UpperBody?], elapsed: TimeInterval) -> Int? {
+        guard (0...0.45).contains(elapsed), previous.height > 0 else { return nil }
+        let reach = min(0.115, max(0.055, previous.height * 1.9))
+        let nearby = bodies.indices.filter { index in
+            guard let body = bodies[index], (0.60...1.60).contains(body.height / previous.height) else {
+                return false
+            }
+            return hypot(body.center.x - previous.center.x, body.center.y - previous.center.y) < reach
+        }
+        return nearby.count == 1 ? nearby.first : nil
+    }
+
     /// Continue an unambiguous body track when an outfit looks different from a new angle.
     static func continuingBody(previous: CGRect, boxes: [CGRect]) -> Int? {
         let nearby = boxes.indices.filter {

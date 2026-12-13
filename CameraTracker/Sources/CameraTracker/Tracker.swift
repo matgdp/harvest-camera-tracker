@@ -66,6 +66,8 @@ struct TrackedPerson {
     /// Between the eyes (or the nose, or the ears).
     var eye: CGPoint
     var shoulderCenterX: CGFloat? = nil
+    var upperBody: IdentityMatch.UpperBody?
+    var appearanceBox: CGRect?
     var steeringPoint: CGPoint { CGPoint(x: shoulderCenterX ?? eye.x, y: eye.y) }
 
     static func framingEye(face: CGPoint?, shoulders: CGPoint?, hips: CGPoint?) -> CGPoint? {
@@ -117,6 +119,7 @@ final class AutoTracker: ObservableObject {
         var positionFeedback = CameraMotionFeedback()
         var positionReadPending = false
         var usingPositionFeedback: Bool?
+        var feedbackChangedAt: TimeInterval?
         var steeringCompensation = SteeringCompensation()
         var lastSeen = Date()
         var started = Date()
@@ -163,6 +166,7 @@ final class AutoTracker: ObservableObject {
                 sessions[id]?.shotReframe = nil
                 sessions[id]?.positionFeedback = CameraMotionFeedback()
                 sessions[id]?.usingPositionFeedback = nil
+                sessions[id]?.feedbackChangedAt = nil
                 sessions[id]?.steeringCompensation = SteeringCompensation()
             }
         }
@@ -317,6 +321,15 @@ final class AutoTracker: ObservableObject {
             } else if let neck {
                 p.shoulderCenterX = neck.x
             }
+            // The head and shoulders still provide a stable anchor behind a lectern or greenery.
+            if let face, let shoulders, let ls, let rs, shoulders.y - face.y > 0.018 {
+                let span = shoulders.y - face.y
+                p.upperBody = .init(center: shoulders, height: span)
+                let width = max(span * 1.2, abs(ls.x - rs.x) * 0.85)
+                let top = face.y - span * 0.55
+                p.appearanceBox = CGRect(x: shoulders.x - width / 2, y: top,
+                                         width: width, height: shoulders.y + span * 0.30 - top)
+            }
             p.hipsInShot = at(.root) != nil || at(.leftHip) != nil || at(.rightHip) != nil
             p.anklesInShot = at(.leftAnkle) != nil || at(.rightAnkle) != nil
             // Facing: the nose sits off the line between the shoulders on the side they face.
@@ -341,7 +354,11 @@ final class AutoTracker: ObservableObject {
         }
         // What each person looks like (the biggest few in the shot), to tell them apart.
         let biggest = found.indices.sorted { found[$0].box.width * found[$0].box.height > found[$1].box.width * found[$1].box.height }
-        for i in biggest.prefix(6) { found[i].appearance = Appearance.of(img, box: found[i].box) }
+        for i in biggest.prefix(6) {
+            let person = found[i]
+            found[i].appearance = person.appearanceBox.flatMap { Appearance.of(img, box: $0) }
+                ?? Appearance.of(img, box: person.box)
+        }
         return found
     }
 
@@ -401,9 +418,23 @@ final class AutoTracker: ObservableObject {
                                               dy: projectedCenter.y - last.box.midY)
         let priorBox = projectedBox.offsetBy(dx: expectedCenter.x - projectedCenter.x,
                                              dy: expectedCenter.y - projectedCenter.y)
+        let shift = CGPoint(x: expectedCenter.x - last.box.midX, y: expectedCenter.y - last.box.midY)
+        let expectedUpperBody = last.upperBody.map {
+            IdentityMatch.UpperBody(center: CGPoint(x: $0.center.x + shift.x, y: $0.center.y + shift.y),
+                                    height: $0.height)
+        }
+        let bodies = people.map(\.upperBody)
+        let upperBodyMatch = expectedUpperBody.flatMap {
+            IdentityMatch.continuingUpperBody(previous: $0, bodies: bodies, elapsed: elapsed)
+        }
         let candidates = people.map { p in
-            IdentityMatch.Candidate(position: dist(p.box.center, expectedCenter),
-                                    appearance: p.appearance?.distance(to: appearances))
+            let position: Double
+            if let expectedUpperBody, let body = p.upperBody {
+                position = dist(body.center, expectedUpperBody.center)
+            } else {
+                position = dist(p.box.center, expectedCenter)
+            }
+            return IdentityMatch.Candidate(position: position, appearance: p.appearance?.distance(to: appearances))
         }
         // After a gap, use appearance across the whole frame, with the camera stationary.
         if s.phase == .searching || gone >= TrackingMotion.observationLifetime {
@@ -414,13 +445,14 @@ final class AutoTracker: ObservableObject {
             s.steeringCompensation = SteeringCompensation()
             let briefMatch = IdentityMatch.briefRecovery(candidates, boxes: people.map(\.box),
                                                          previous: projectedBox, elapsed: elapsed, model: model)
-            if let i = briefMatch ?? s.recovery.observe(candidates, centers: people.map { $0.box.center },
+            if let i = upperBodyMatch ?? briefMatch ?? s.recovery.observe(candidates, centers: people.map { $0.box.center },
                                                         reach: reach, model: model) {
                 s.recovery = IdentityMatch.Recovery()
                 s.target = people[i]
                 s.framingPoint = people[i].steeringPoint
                 s.lastFrameAt = frameAt
-                diagnostics.record("Subject reacquired by appearance.")
+                diagnostics.record(i == upperBodyMatch ? "Subject reacquired using head and shoulders."
+                                                       : "Subject reacquired by appearance.")
                 s.lastSeen = now
                 s.phase = .following
                 s.motion = TrackingMotion()
@@ -448,7 +480,10 @@ final class AutoTracker: ObservableObject {
            !TrackingMotion.canKeepSubject(gap: gone, confirmedAppearance: sure, distance: candidates[i].appearance) {
             choice = .wait
         }
-        if let i = IdentityMatch.clearAppearanceMatch(candidates, model: model) {
+        if let i = upperBodyMatch {
+            // A full-body crop can change abruptly when foliage hides the lower body.
+            if choice != .take(i, sure: true) { choice = .take(i, sure: false) }
+        } else if let i = IdentityMatch.clearAppearanceMatch(candidates, model: model) {
             choice = .take(i, sure: true)
         }
         if choice == .wait, s.phase == .following, gone < TrackingMotion.observationLifetime,
@@ -460,7 +495,13 @@ final class AutoTracker: ObservableObject {
             let next = people[i]
             learn(&s, next, candidates, i, sure: sure, reach: reach, gone: gone, now: now)
             if canEstimateMotion {
-                s.subjectMotion.observe(next.box.center, relativeTo: projectedCenter, elapsed: elapsed)
+                if let previous = last.upperBody, let measured = next.upperBody {
+                    let center = CGPoint(x: previous.center.x + projectedCenter.x - last.box.midX,
+                                         y: previous.center.y + projectedCenter.y - last.box.midY)
+                    s.subjectMotion.observe(measured.center, relativeTo: center, elapsed: elapsed)
+                } else {
+                    s.subjectMotion.observe(next.box.center, relativeTo: projectedCenter, elapsed: elapsed)
+                }
             }
             s.target = next
             s.lastSeen = now
@@ -518,10 +559,17 @@ final class AutoTracker: ObservableObject {
         }
         s.steeringCompensation.update(measuredOffset, at: uptime)
         let usingFeedback = s.steeringCompensation.isAvailable
-        if s.usingPositionFeedback != usingFeedback {
-            s.usingPositionFeedback = usingFeedback
-            diagnostics.record(usingFeedback ? "Position feedback aligned to preview."
-                                             : "Position feedback unavailable. Using preview alone.")
+        if s.usingPositionFeedback == usingFeedback {
+            s.feedbackChangedAt = nil
+        } else {
+            let changedAt = s.feedbackChangedAt ?? uptime
+            s.feedbackChangedAt = changedAt
+            if s.usingPositionFeedback == nil || uptime - changedAt >= 0.8 {
+                s.usingPositionFeedback = usingFeedback
+                s.feedbackChangedAt = nil
+                diagnostics.record(usingFeedback ? "Position feedback aligned to preview."
+                                                 : "Position feedback unavailable. Using preview alone.")
+            }
         }
         let point = s.steeringCompensation.apply(to: observed)
         let latest = s.steeringCompensation.apply(to: previewPoint)
